@@ -193,11 +193,12 @@ days regardless.
 
 ## Future: shipping a separate update channel
 
-Each subdirectory has its own tag-driven publisher workflow:
+Each subdirectory has its own tag-driven publisher jobs in
+`.github/workflows/release.yml`:
 
-- Engine: `vX.Y.Z`            → `release.yml` (this doc)
-- VS Code extension: `vscode-vX.Y.Z` → `release-vscode-extension.yml`
-- Browser extension: `browser-vX.Y.Z` → `release-browser-extension.yml`
+- Engine: `vX.Y.Z`            → `resolve-version` … `publish-release` (this doc)
+- VS Code extension: `vscode-vX.Y.Z` → `vscode-build-and-publish`
+- Browser extension: `browser-vX.Y.Z` → `build-and-publish`
 
 The three are independent so a hot-fix to one doesn't force a re-tag
 of the others.
