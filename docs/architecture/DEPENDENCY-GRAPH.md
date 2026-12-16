@@ -16,6 +16,8 @@
 | Winsock (`ws2_32`) | Host | [`Makefile`](../../Makefile) (`SERVER_LDLIBS`) | Windows server build only |
 | clang with libFuzzer | Not pinned | [`Makefile`](../../Makefile) targets `fuzz-eosm`, `fuzz-gguf` | Optional |
 | Third-party runtime libraries | None | [`README.md`](../../README.md): "no third-party runtime dependencies" | Checked: no non-standard `#include <...>` under `src/` or `include/` |
+| MinGW-w64 GCC and make (Windows) | MSYS2 rolling packages `mingw-w64-x86_64-gcc`, `make` | [`ci.yml`](../../.github/workflows/ci.yml) (`msystem: mingw64`), [`release.yml`](../../.github/workflows/release.yml) (`msystem: MINGW64`) | Not version-pinned |
+| Win32 cross toolchain | `x86_64-w64-mingw32-gcc`, `-ar`, `-ranlib` | [`build/toolchains/win32-x86_64.mk`](../../build/toolchains/win32-x86_64.mk) | Not version-pinned |
 
 ### Python tools and tests
 
@@ -32,7 +34,10 @@
 | --- | --- | --- |
 | `typescript ^5.3.0`, `vite ^5.0.0`, `@crxjs/vite-plugin ^2.0.0-beta.21`, `@types/chrome ^0.0.260`, `web-ext ^7.11.0` | Caret ranges; no lock file | [`browser-extension/package.json`](../../browser-extension/package.json) |
 | `typescript ^5.3.0`, `@types/node ^20.0.0`, `@types/vscode ^1.85.0`, `@vscode/vsce ^2.22.0` | Caret ranges; no lock file | [`vscode-extension/package.json`](../../vscode-extension/package.json) |
-| `eosllm-cli` release binary | Engine release obtained by the post-install script | [`vscode-extension/scripts/postinstall.js`](../../vscode-extension/scripts/postinstall.js) |
+| `eosllm-cli` binary | Located through the `eosllm.binDir` setting | [`vscode-extension/package.json`](../../vscode-extension/package.json) |
+| VS Code engine | `^1.85.0` | [`vscode-extension/package.json`](../../vscode-extension/package.json) (`engines.vscode`) |
+| Firefox minimum | `115.0` | [`browser-extension/manifest.json`](../../browser-extension/manifest.json) (`strict_min_version`) |
+| Node.js for extension builds | `20` | [`release-vscode-extension.yml`](../../.github/workflows/release-vscode-extension.yml), [`release-browser-extension.yml`](../../.github/workflows/release-browser-extension.yml) (`node-version`) |
 
 ### CI and release actions
 
@@ -51,6 +56,18 @@
 | `actions/setup-node` | `@v4` | extension release workflows |
 | Cross compilers `gcc-aarch64-linux-gnu`, `gcc-arm-linux-gnueabihf`, `qemu-user-static`, `minisign` | Ubuntu apt, not pinned | [`release.yml`](../../.github/workflows/release.yml) |
 | Runners | `ubuntu-22.04`, `macos-latest`, `windows-2022` (CI); `ubuntu-latest`, `macos-14`, `windows-latest` (release) | [`ci.yml`](../../.github/workflows/ci.yml), [`release.yml`](../../.github/workflows/release.yml) |
+
+### Test data
+
+| Dependency | Version | Where pinned |
+| --- | --- | --- |
+| Test GGUF models | One SHA-256 per entry in the script's `NAME\|URL\|SHA256\|DEST_FILENAME` table | [`tools/fetch_test_models.sh`](../../tools/fetch_test_models.sh); sources listed in [`tests/data/README.md`](../../tests/data/README.md) |
+| Fuzz seeds | Committed bytes | [`tests/fuzz/corpus/`](../../tests/fuzz/corpus/), [`tests/fuzz/corpus_gguf/`](../../tests/fuzz/corpus_gguf/) |
+| Benchmark baseline | Committed JSON for x86_64 only | [`docs/benchmarks/baseline-x86_64.json`](../benchmarks/baseline-x86_64.json) |
+
+### Vendored components
+
+None. `git ls-tree -r --name-only c78e856` shows no `third_party/`, `vendor/`, `external/` or submodule entry, no lock file and no `node_modules/`. The engine's SHA-256 and FP16 code is the repository's own ([`src/util/`](../../src/util/)).
 
 ## Organisation repositories consumed and consuming
 
@@ -74,7 +91,7 @@ graph LR
   SRV["eosllm-server"] -->|"Windows only"| WS["ws2_32"]
   PYC["eosllm-convert (Python)"] --> TORCH["torch, numpy, gguf, safetensors"]
   PYQ["eosllm-quant-lab"] --> TORCH
-  VSX["vscode-extension"] -->|"installs engine binary"| REL["GitHub Release eosllm-cli"]
+  VSX["vscode-extension"] -->|"spawns"| CLIB["eosllm-cli binary"]
   BRX["browser-extension"] --> VITE["vite, crxjs, web-ext"]
   CI["ci.yml"] --> GHA["actions/checkout, setup-python, msys2, codecov"]
   RELW["release.yml"] --> SIGN["cosign, minisign, sbom-action"]
@@ -106,7 +123,7 @@ The engine depends only on a C99 toolchain, libc and libm. Version ranges and un
 
 | Gap | Evidence | Design reference | Tracked by |
 | --- | --- | --- | --- |
-| No single version source | Header `0.1.0` ([`include/eosllm/eosllm.h`](../../include/eosllm/eosllm.h)); [`server.json`](../../server.json) `0.1.0`; [`CITATION.cff`](../../CITATION.cff) `3.0.0`; [`vscode-extension/package.json`](../../vscode-extension/package.json), [`browser-extension/package.json`](../../browser-extension/package.json) and both `pyproject.toml` files `3.0.1`; tags `v0.2.0` to `v3.0.1` (`git tag`); latest GitHub release `v1.9.0`. [`release.yml`](../../.github/workflows/release.yml) takes the version from the tag name | EC07 ("single version source"); ADR-208 decision 6 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |
+| No single version source | Header `0.1.0` ([`include/eosllm/eosllm.h`](../../include/eosllm/eosllm.h)); [`server.json`](../../server.json) `0.1.0`; [`CITATION.cff`](../../CITATION.cff) `3.0.0`; [`vscode-extension/package.json`](../../vscode-extension/package.json), [`browser-extension/package.json`](../../browser-extension/package.json) and both `pyproject.toml` files `3.0.1`; tags `v0.2.0` to `v3.0.1` (`git tag`); latest GitHub release `v1.9.0`. [`release.yml`](../../.github/workflows/release.yml) takes the version from the tag name | EC07 ("single version source"); ADR-208 decision 6 | [eLLM#67](https://github.com/embeddedos-org/eLLM/issues/67); EI35 |
 | No EC07 component manifest | No `components.embeddedos.org/v1` manifest in the repository; release output is archives, checksums, SBOMs and signatures only ([`release.yml`](../../.github/workflows/release.yml)) | EC07; end-to-end flow stage 4 outputs ("a component manifest skeleton (EC07)") | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |
 | Tool and client dependencies are not locked | Version ranges with no lock file in [`browser-extension/package.json`](../../browser-extension/package.json), [`vscode-extension/package.json`](../../vscode-extension/package.json), [`tools/eosllm-convert/pyproject.toml`](../../tools/eosllm-convert/pyproject.toml), [`tools/eosllm-quant-lab/pyproject.toml`](../../tools/eosllm-quant-lab/pyproject.toml); unpinned `pip install` in [`ci.yml`](../../.github/workflows/ci.yml) | ADR-205; end-to-end flow stage 4 "Do not" row | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |
 | Licence statement in `docs/manifest.json` conflicts with `LICENSE` | [`docs/manifest.json`](../manifest.json) `"license": "Apache-2.0"`; [`LICENSE`](../../LICENSE) is MIT | ADR-208 decision 6 (claims follow evidence); EC07 licence field | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |

@@ -64,7 +64,7 @@ flowchart LR
 | --- | --- | --- |
 | POSIX host library and tools (Linux, macOS) | `make`, `make tools` | [`Makefile`](../../Makefile); [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) builds and runs `make test` on `ubuntu-22.04` and `macos-latest` |
 | Windows x86_64 (MinGW-w64) | `make CC=gcc` under MSYS2 | [`ci.yml`](../../.github/workflows/ci.yml) `windows-2022` leg; Win32 shim [`src/os/win32.c`](../../src/os/win32.c); toolchain file [`build/toolchains/win32-x86_64.mk`](../../build/toolchains/win32-x86_64.mk) |
-| Release binaries: Linux x86_64, aarch64 and arm32; macOS universal; Windows x86_64 and arm64; source tarball | Tag push `v[0-9]*` | [`.github/workflows/release.yml`](../../.github/workflows/release.yml) jobs `build-linux-x86_64`, `build-linux-aarch64`, `build-linux-arm32`, `build-macos-universal`, `build-windows-x86_64`, `build-windows-arm64`, `build-source-tarball` |
+| Release binaries: Linux x86_64, aarch64 and arm32; macOS universal; Windows x86_64; source tarball | Tag push `v[0-9]*` | [`.github/workflows/release.yml`](../../.github/workflows/release.yml) jobs `build-linux-x86_64`, `build-linux-aarch64`, `build-linux-arm32`, `build-macos-universal`, `build-windows-x86_64`, `build-source-tarball`. The `build-windows-arm64` job builds nothing at this commit (no `CMakeLists.txt`) and uploads a placeholder; see [EXECUTION-FLOW.md](EXECUTION-FLOW.md#release-jobs) |
 | Embedded RTOS or bare-metal | Not buildable to a working engine today; shims are stubs | [`src/os/zephyr.c`](../../src/os/zephyr.c), [`src/os/freertos.c`](../../src/os/freertos.c), [`src/os/baremetal.c`](../../src/os/baremetal.c) |
 | VS Code extension and browser extension | npm build, own tag prefixes (`vscode-v*`, `browser-v*`) | [`release-vscode-extension.yml`](../../.github/workflows/release-vscode-extension.yml), [`release-browser-extension.yml`](../../.github/workflows/release-browser-extension.yml) |
 
@@ -74,7 +74,7 @@ Feature selection is compile time only: every optional module has an `EOSLLM_HAV
 
 - A host build works. On a copy of `c78e856` extracted with `git archive` (Apple Silicon macOS, Apple clang 21), `make lib`, `make test` and `make tools` exited 0; `make test` printed `181/181 checks passed`; `eosllm-cli --smoke` printed `[smoke] OK`; `eosllm-cli --caps` reported `library_version` `0.1.0`, ABI `1`, kernels `scalar` and `neon`, formats `eosm` and `gguf`, scheduler `greedy`. These results are for that host only.
 - The repository README records an earlier local run on aarch64 macOS at commit `d15f411` ([`README.md`](../../README.md), section "Test").
-- No hardware target has evidence in this repository. No QEMU, Renode or device job exists in [`.github/workflows/`](../../.github/workflows/).
+- No hardware target has evidence in this repository. The only emulation is QEMU user mode, which runs the unit suite for the aarch64 cross build in the `build-linux-aarch64` job of [`release.yml`](../../.github/workflows/release.yml); no Renode, system-emulation or device job exists in [`.github/workflows/`](../../.github/workflows/).
 - eLLM does not link or include eAI today ([`README.md`](../../README.md): "eAI and eLLM do not depend on each other today"; `rg 'eai_' src include tools Makefile` finds no match).
 
 ## Target state (v10.2.1)
@@ -85,11 +85,12 @@ Feature selection is compile time only: every optional module has an `EOSLLM_HAV
 - **Receives code.** The LLM catalogue and runtime that EI20 moves out of eAI land in eLLM; eAI keeps model admission and the tensor runtime (EI20; ADR-207 decision 4).
 - **Optional everywhere.** No device profile requires an LLM ("Do not require ... an LLM on the device", end-to-end flow stage 9 "Do not" row; organisation `architecture.md` §5.1 Device D). A constrained MCU uses small task-specific inference, not an LLM by default (organisation `architecture.md` §5.4, "Memory budget").
 - **Gate.** eLLM participates in G5 only, for AI profiles (organisation `architecture.md` §12.1).
+- **Design placement.** The capability register lists eLLM as co-owner of one entry (V1014, tensor versus conversational interface); no component-catalog cluster names eLLM. The full trace to catalog clusters, register entries, flow-matrix rows, diagrams, stages and contracts is in the [README](README.md#design-flow-traceability).
 
 ## Gaps
 
 | Gap | Evidence | Design reference | Tracked by |
 | --- | --- | --- | --- |
 | The EC11 adapter does not exist | No `eai_*` symbol or eAI header in `src/`, `include/`, `tools/` or [`Makefile`](../../Makefile); [`README.md`](../../README.md) says the two do not depend on each other; [`docs/track1/inference-service.md`](../track1/inference-service.md) lists the `eai_load_model` / `eai_infer` mapping as design only | EC11; EI20; ADR-207 decision 3 | EI20 ([eAI#199](https://github.com/embeddedos-org/eAI/issues/199)) |
-| The design does not place `eosllm-server` | [`tools/eosllm-server/main.c`](../../tools/eosllm-server/main.c) is a standalone HTTP/SSE daemon. Organisation `architecture.md` §5.1 lists `eos-aid` and isolated inference workers (owner eAI, Z2/Z3, EI20) but no eLLM unit, and does not say whether this daemon becomes an inference worker, stays a developer tool, or is excluded from profiles | ADR-207 decision 5; organisation `architecture.md` §5.1 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |
+| The design does not place `eosllm-server` | [`tools/eosllm-server/main.c`](../../tools/eosllm-server/main.c) is a standalone HTTP/SSE daemon. Organisation `architecture.md` §5.1 lists `eos-aid` and isolated inference workers (owner eAI, Z2/Z3, EI20) but no eLLM unit, and does not say whether this daemon becomes an inference worker, stays a developer tool, or is excluded from profiles | ADR-207 decision 5; organisation `architecture.md` §5.1; EI30 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68); EI30 ([.github#62](https://github.com/embeddedos-org/.github/issues/62)) |
 | The root `Dockerfile` is not an engine build | [`Dockerfile`](../../Dockerfile) installs Python requirements and starts a Python web module that is not in this repository; [`README.md`](../../README.md) says it "does not build the engine" | EC07 (artefacts come from one build source); ADR-208 decision 6 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |

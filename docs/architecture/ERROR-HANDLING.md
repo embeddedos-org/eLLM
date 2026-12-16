@@ -23,11 +23,29 @@ Every public library entry point returns `eos_status_t` ([`include/eosllm/eosllm
 
 Any value outside the enum maps to the string "unknown error" ([`src/core/status.c`](../../src/core/status.c)).
 
+**Where each code comes from (by subsystem).** These are the code paths read for this document; it is not an exhaustive list.
+
+| Subsystem | Condition | Code | Path |
+| --- | --- | --- | --- |
+| Registry | NULL vtable or name; registry frozen | `EOS_E_INVALID_ARG` | [`src/core/registry.c`](../../src/core/registry.c) |
+| Registry | Table full (`EOSI_MAX_*` reached) | `EOS_E_OUT_OF_MEMORY` | [`src/core/registry.c`](../../src/core/registry.c) |
+| Session open | No backend supplies `matmul_f32` | `EOS_E_UNSUPPORTED` | [`src/core/session.c`](../../src/core/session.c), `build_dispatch` |
+| Session open | Named scheduler not compiled in | `EOS_E_NOT_FOUND` | [`src/core/session.c`](../../src/core/session.c) |
+| Session feed | Modality other than text, or no tokenizer or decoder | `EOS_E_UNSUPPORTED` | [`src/core/session.c`](../../src/core/session.c) |
+| Model open | OS shim cannot open or seek the file | `EOS_E_IO` | [`src/core/model.c`](../../src/core/model.c) |
+| Model open | No format probe accepts the bytes; `.eosm` trailer mismatch; empty or truncated file | `EOS_E_FORMAT` | [`src/core/model.c`](../../src/core/model.c), [`src/format/eosm/eosm.c`](../../src/format/eosm/eosm.c), [`src/format/gguf/gguf.c`](../../src/format/gguf/gguf.c) |
+| Text decoder | `general.architecture` or a required hyperparameter missing; head counts of zero | `EOS_E_FORMAT` | [`src/modality/text/text.c`](../../src/modality/text/text.c), `eosi_text_open` |
+| Text decoder | Token id outside the vocabulary | `EOS_E_INVALID_ARG` | [`src/modality/text/text.c`](../../src/modality/text/text.c), `eosi_text_step` |
+| Text decoder | Position reaches `max_context` | `EOS_E_OUT_OF_MEMORY` | [`src/modality/text/text.c`](../../src/modality/text/text.c), `eosi_text_step` |
+| Text decoder | Weight dtype with no `matmul_q` kernel | `EOS_E_UNSUPPORTED` | [`src/modality/text/text.c`](../../src/modality/text/text.c), `matmul_w` |
+| Greedy scheduler | State not attached to a decoder | `EOS_E_INTERNAL` | [`src/sched/greedy.c`](../../src/sched/greedy.c) |
+| Stub modules | Any call | `EOS_E_UNSUPPORTED` | for example [`src/sched/deadline.c`](../../src/sched/deadline.c), [`src/quant/mixed.c`](../../src/quant/mixed.c), [`src/kernels/npu/npu.c`](../../src/kernels/npu/npu.c) |
+
 **Last-error string.** `eos_last_error` returns a per-thread message set at each `EOSI_LOG_ERROR` site ([`src/core/internal.h`](../../src/core/internal.h), [`src/core/error.c`](../../src/core/error.c)); public entry points clear it at the start of a call (for example [`src/core/model.c`](../../src/core/model.c), [`src/core/session.c`](../../src/core/session.c)). `make check-errors` runs [`tools/check_error_strings.sh`](../../tools/check_error_strings.sh), which fails if two `EOSI_LOG_ERROR` sites share a message. The ABI rules are in [`docs/abi.md`](../abi.md).
 
 **CLI.** `eosllm-cli` returns 0 on success, 1 on an engine failure and 2 on a usage or argument-parse error ([`tools/eosllm-cli/main.c`](../../tools/eosllm-cli/main.c)). With `--stream-jsonl` the final record carries `reason` (`eos`, `max`, `user`, `error`) and, on error, a `detail` string naming the failing call ([`docs/cli.md`](../cli.md)).
 
-**Server.** Request errors are plain HTTP responses: 400 for a missing or malformed field, 404, 405, and 413 when the body exceeds the cap ([`tools/eosllm-server/main.c`](../../tools/eosllm-server/main.c)). Once a `POST /generate` stream has started, failures are reported inside the stream as `event: done` with `reason` and `detail` ([`docs/server.md`](../server.md)).
+**Server.** Request errors are plain HTTP responses from `respond_400`, `respond_404`, `respond_405` and `respond_413`: 400 for a malformed request line, missing header terminator, malformed `Content-Length`, empty or incomplete body, or a missing or malformed required JSON field, 404 for an unknown path, 405 for a wrong method, and 413 when the request exceeds `HTTP_MAX_REQ_BYTES` (64 KiB) ([`tools/eosllm-server/main.c`](../../tools/eosllm-server/main.c)). Once a `POST /generate` stream has started, the response is already `200`: failures are reported inside the stream as `event: done` with `reason: "error"` and a `detail` naming `model_open`, `session_open` or `feed`; a failing step ends the stream with the status string as the reason ([`docs/server.md`](../server.md)). An out-of-range `max_tokens` falls back to 64 rather than failing.
 
 ```mermaid
 flowchart TD
@@ -62,7 +80,11 @@ ADR-208 decision 3: an unexpected timeout, missing tool, skipped, stale, incompl
 | AVX2 parity checks on non-x86 hosts | Not executed; the check count differs per host ([`README.md`](../../README.md), section "Test") | Not run on that host |
 | Performance pytest step | `continue-on-error: true` ([`ci.yml`](../../.github/workflows/ci.yml)) | A failure does not fail the job; advisory at best (see [EXECUTION-FLOW.md](EXECUTION-FLOW.md#gaps)) |
 | Benchmark regression | `make bench-diff` exits non-zero on a regression above the threshold when a baseline exists ([`Makefile`](../../Makefile), [`tools/bench_diff.py`](../../tools/bench_diff.py)) | Fail; runs locally, not in CI |
-| Server request without `model` | Runs a NULL-model session; the stream ends with `reason: "error"` and the `feed` status | Error, not pass |
+| Server generation that cannot start | The stream ends with `reason: "error"` and the failing status | Error, not pass |
+| Release job `build-windows-arm64` | Uploads a placeholder file and reports success without building ([`release.yml`](../../.github/workflows/release.yml)) | Should be not run; today it is counted as a green job (gap in [EXECUTION-FLOW.md](EXECUTION-FLOW.md#gaps)) |
+| `book-build.yml` and `video-build.yml` | Exit 0 after detecting that `docs/book/book.md` or `promo/` is missing | Not run; reported as success (same gap) |
+| `tests/test_emulation_simulation.c`, `tests/test_performance_benchmarks.c` | Not built by any target; print pass lines if run by hand | Not run; must never be counted (same gap) |
+| Linux arm32 release build | Built without a test step ([`release.yml`](../../.github/workflows/release.yml), `build-linux-arm32`) | Not run for tests on that target |
 
 ## Recovery and rollback
 
@@ -93,4 +115,4 @@ The library has a closed, append-only status enum, a per-thread error string and
 | --- | --- | --- | --- |
 | The deadline contract is documented but not enforced, so the EC11 latency-budget case cannot be met | The header says `eos_session_step` returns `EOS_E_DEADLINE` when a set deadline elapses ([`include/eosllm/eosllm.h`](../../include/eosllm/eosllm.h)). The deadline scheduler is a stub ([`src/sched/deadline.c`](../../src/sched/deadline.c)), and `rg EOS_E_DEADLINE src` finds only the status string in [`src/core/status.c`](../../src/core/status.c) | EC11 negative test "latency budget"; EC17 | [eLLM#61](https://github.com/embeddedos-org/eLLM/issues/61) (Phase 4: deadline scheduler) |
 | Server `done` reasons differ from the documented set | [`docs/server.md`](../server.md) lists `max`, `eos` and `error`. The handler emits `error` for open and feed failures, and on a step failure emits the raw `eos_status_str` text as the reason; no code path emits `eos`, and the loop runs to `max_tokens` unless a step fails ([`tools/eosllm-server/main.c`](../../tools/eosllm-server/main.c), `handle_generate`) | EC17 (stable codes, no success code on failure path); ADR-208 decision 6 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) |
-| Status codes are not mapped to EC17 | `eos_status_t` is repository-local ([`include/eosllm/eosllm.h`](../../include/eosllm/eosllm.h)); no EC17 mapping document exists. The namespace overlap with eos is recorded in [COMPONENT-DESIGN.md](COMPONENT-DESIGN.md#gaps) | EC17 | [eLLM#68](https://github.com/embeddedos-org/eLLM/issues/68) (same root as the namespace gap) |
+| Status codes are not mapped to EC17 | `eos_status_t` is repository-local ([`include/eosllm/eosllm.h`](../../include/eosllm/eosllm.h)); no EC17 mapping document exists. The namespace overlap with eos is recorded in [COMPONENT-DESIGN.md](COMPONENT-DESIGN.md#gaps) | EC17 | [eLLM#66](https://github.com/embeddedos-org/eLLM/issues/66) (same root as the namespace gap) |
