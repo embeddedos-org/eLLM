@@ -187,7 +187,7 @@ chrome.runtime.onMessage.addListener((
     }
     if (msg.kind === "generate") {
         loadSettings().then((s) =>
-            streamGenerate(s, msg.prompt, msg.maxTokens)
+            streamGenerate(s, msg.prompt, s.maxTokens)
         ).catch((e: Error) =>
             broadcastDone("error", 0, e.message));
         sendResponse({ ok: true });
