@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Vision (ViT / SigLIP / LLaVA-family) image encoder and cross-modal fusion splice (Phase 3). `src/modality/vision/vision.c` implements the real pipeline — patch embedding (linear over flattened RGB patches), optional CLS token, position embeddings, N pre-norm transformer encoder blocks (non-causal multi-head self-attention + GELU MLP, LayerNorm), encoder norm, and the `mm_proj` projector to the decoder embedding dimension — reusing the existing backend op vtable (`matmul_f32`, `gelu`). Tensor names follow the LLaVA convention (`v.patch_embd.*`, `v.position_embd.weight`, `v.cls_embd.weight`, `v.blk.{i}.*`, `v.encoder_norm.*`, `v.mm_proj.*`); config is read from the `vision.*` metadata namespace. `src/modality/fusion.c` implements `eosi_fusion_splice`, which overwrites the decoder input embeddings at placeholder (`<image>`) positions with the encoder's per-token embeddings, leaving surrounding text embeddings untouched. `EOSLLM_HAVE_MODALITY_VISION` now defaults to on, so `--caps` reports `modalities.vision = 1` as usable. New deterministic unit tests cover patch-embed, full-encoder equivalence against a scalar reference on a synthetic in-test model, the fusion splice, and the caps bit (test count 181 → 208). Additive ABI only; no `EOSLLM_ABI_VERSION` bump (see `docs/abi.md`).
+
 ### Fixed
 
 - `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.
