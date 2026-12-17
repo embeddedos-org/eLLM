@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Temperature / top-k / top-p (nucleus) sampling, extending the greedy decode path (Phase 2). The sampler applies temperature, then top-k truncation, then top-p truncation, then draws from the renormalized distribution with a seedable PRNG (xoshiro256**, in `src/util/rng.h`). Determinism is preserved: `temperature == 0` or `top_k == 1` emits the exact greedy argmax, bit-identical to Phase 1, so `make determinism` stays byte-stable. The parameters are read from the existing `eos_session_params_t` fields (`temperature`, `top_k`, `top_p`, `rng_seed`) — no ABI change. `eosllm-cli` gains `--temp`/`--temperature`, `--top-k`, `--top-p` and `--seed`; `eosllm-server` `POST /generate` accepts `temperature`, `top_k`, `top_p` and `seed` (a malformed value keeps the default, so old clients are unaffected). New unit tests in `tests/unit/test_runner.c` cover temp=0 equals greedy, top_k=1 equals greedy, a fixed seed reproducing a draw, top_p=1/temp=1 full multinomial, nucleus collapse, and RNG determinism (181 -> 192 checks).
+
 ### Fixed
 
 - `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.
