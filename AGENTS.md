@@ -81,6 +81,8 @@ and a `CHANGELOG.md` entry). Keep changes scoped, use a fork + feature
 branch, link a same-repository issue with `Fixes #N`, and follow
 `.github/PULL_REQUEST_TEMPLATE.md`.
 
+- Do not add GitHub Actions workflow files. This repository may only have the workflow files listed in governance/workflows.json in embeddedos-org/.github (ci.yml, pr-policy.yml, codeql.yml, scorecard.yml, scheduled.yml, release.yml, docs.yml). Add a job to one of those files; CI's workflow-guard job fails on any other file.
+
 ## Security
 
 See `SECURITY.md`: only the latest tagged release is supported; report
