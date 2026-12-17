@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- SentencePiece **unigram** tokenizer (`src/tokenizer/spm.c`), replacing the Phase-1 stub. Loads a vocab plus per-token scores, encodes text with best-path (Viterbi) segmentation, and decodes ids back to text with U+2581 (`▁`) space-marker handling and `<0xNN>` byte-fallback. `EOSLLM_HAVE_TOKENIZER_SPM` now defaults ON, so `eos_caps().have_t_spm` and `eosllm-cli --caps` (`"tokenizers": { "spm": 1 }`) report it as usable, not just compiled-in. `eos_session_open()` routes to it when `tokenizer.ggml.model` is `spm` / `unigram` / `llama`, falling back to byte-level BPE otherwise. Scores are carried as `tokenizer.ggml.scores`, a `u32[]` of IEEE-754 bit patterns (no new ABI accessor, no format-reader change); schema and design in `docs/tokenizer_spm.md`. Additive to the ABI. New deterministic unit tests (`test_spm_synthetic`): known-ids, round-trips, U+2581 spaces, byte-fallback, special tokens. Unit checks 181 → 194.
+
 ### Fixed
 
 - `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.
