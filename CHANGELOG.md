@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `mixed` and `calibrated` quant schemes now have real encode/decode paths and register at runtime (`eos_caps()` already reported them compiled in; both previously returned `EOS_E_UNSUPPORTED` from every vtable entry). `mixed` is a meta-scheme: it splits a tensor into 160-element segments, stores each at a concrete type (q8_0 or q1_58) chosen by a dynamic-range policy, and writes a self-describing manifest so dequant routes each segment to the right per-type kernel — reusing the existing q8_0/q1_58 encode and decode verbatim. `calibrated` gives each 160-element group its own activation-aware int8 scale (per-group max-abs), decodes correctly, and beats a single global uniform scale when per-group ranges differ. The full AWQ/GPTQ calibration *source* (per-channel scales from activation statistics) is deferred to the convert-time tool and keeps this on-disk format; see `docs/quant_schemes.md`. ABI-additive: no public symbol, vtable, or enum change (the `EOS_DT_MIXED` / `EOS_DT_CALIBRTD` enum values already existed). New unit tests: `test_mixed_roundtrip_and_dispatch`, `test_calibrated_roundtrip_and_beats_uniform`.
+
 ### Fixed
 
 - `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.
