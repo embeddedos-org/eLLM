@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Speculative decoding scheduler (`"speculative"`, `EOSLLM_HAVE_SCHED_SPECULATIVE`, ON by default; `eos_caps().have_s_speculative`). A draft model proposes `K` tokens ahead and the main model verifies them, accepting the longest matching prefix and emitting its own correction at the first mismatch. Under greedy main-model decoding the emitted token stream is identical, token-for-token, to plain greedy — speculation changes only how many main-model steps a batched backend can fuse, never the result. New additive `eos_session_params_t` fields `draft_model` (NULL ⇒ the main model drafts for itself) and `spec_lookahead` (`K`, 0 ⇒ default 4, clamped to `EOS_SPEC_MAX_LOOKAHEAD`), carved out of the former `_reserved` block with the struct size unchanged. Linear K-token speculation; multi-token tree speculation and cross-round draft-KV reuse (needs a rewindable KV cache) are deferred. `src/sched/speculative.c` was previously a stub returning `EOS_E_UNSUPPORTED`.
+
 ### Fixed
 
 - `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.

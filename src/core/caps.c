@@ -50,9 +50,10 @@ eos_status_t eos_caps(eos_caps_t *out) {
     out->have_f_eosm     = (EOSLLM_HAVE_FORMAT_EOSM != 0);
     out->have_f_gguf     = (EOSLLM_HAVE_FORMAT_GGUF != 0);
 
-    out->have_s_greedy   = (EOSLLM_HAVE_SCHED_GREEDY   != 0);
-    out->have_s_deadline = (EOSLLM_HAVE_SCHED_DEADLINE != 0);
-    out->have_s_batched  = (EOSLLM_HAVE_SCHED_BATCHED  != 0);
+    out->have_s_greedy      = (EOSLLM_HAVE_SCHED_GREEDY       != 0);
+    out->have_s_deadline    = (EOSLLM_HAVE_SCHED_DEADLINE     != 0);
+    out->have_s_batched     = (EOSLLM_HAVE_SCHED_BATCHED      != 0);
+    out->have_s_speculative = (EOSLLM_HAVE_SCHED_SPECULATIVE  != 0);
 
     /*
      * Highest .eosm on-disk format version this build can read AND
