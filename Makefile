@@ -435,6 +435,9 @@ smoke: cli
 #   count-args        : tests/cli/test_count_args.sh expects exit 2 for a
 #                       --n/--max-tokens/--ctx value that is not a whole
 #                       number >= 0.
+#   metadata-escape   : tests/cli/test_metadata_escape.sh expects --metadata
+#                       to print valid JSON for a path and a general.name
+#                       holding quotes, backslashes and control bytes.
 # Every variant exits 0 when it reaches its happy/expected outcome.
 smoke-all: cli
 	@set -e; \
@@ -468,7 +471,9 @@ smoke-all: cli
 	bash tests/cli/test_stop_at_eos.sh; \
 	echo "--- count-args ---"; \
 	bash tests/cli/test_count_args.sh; \
-	echo "smoke-all: OK (8 variants, expected output verified in each)"
+	echo "--- metadata-escape ---"; \
+	bash tests/cli/test_metadata_escape.sh; \
+	echo "smoke-all: OK (9 variants, expected output verified in each)"
 
 # all-checks: one-command "is the tree healthy" gate. Chains every
 # correctness + lifecycle + sanitizer + perf-regression check that

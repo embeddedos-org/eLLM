@@ -253,6 +253,24 @@ static void jsonl_error_done(const char *call, eos_status_t s) {
     fflush(stdout);
 }
 
+/* Write s to out as a quoted JSON string. " and \ are backslash-escaped,
+ * \n \r \t use their short escapes and other control bytes are written as
+ * \u00XX, so any byte string (a file path, a metadata value read from the
+ * model file) prints as valid JSON. Bytes >= 0x80 are passed through. */
+static void print_json_string(FILE *out, const char *s) {
+    fputc('"', out);
+    for (; *s != '\0'; ++s) {
+        unsigned char c = (unsigned char)*s;
+        if      (c == '"' || c == '\\') { fputc('\\', out); fputc((int)c, out); }
+        else if (c == '\n')  fputs("\\n", out);
+        else if (c == '\r')  fputs("\\r", out);
+        else if (c == '\t')  fputs("\\t", out);
+        else if (c < 0x20)   fprintf(out, "\\u%04x", (unsigned)c);
+        else                 fputc((int)c, out);
+    }
+    fputc('"', out);
+}
+
 /* Parse a count option (--n, --max-tokens, --ctx). The whole argument must
  * be a non-negative decimal integer that fits in an int; anything else
  * ("abc", "4k", "1e3", "-1", "") is a usage error. atoi() turned those
@@ -435,8 +453,10 @@ int main(int argc, char **argv) {
                     eos_last_error() ? eos_last_error() : "(no context)");
             return 1;
         }
-        fprintf(stdout, "{\n  \"path\": \"%s\",\n  \"num_tensors\": %zu,\n  \"metadata\": {\n",
-                meta_path, eos_model_num_tensors(mm));
+        fputs("{\n  \"path\": ", stdout);
+        print_json_string(stdout, meta_path);
+        fprintf(stdout, ",\n  \"num_tensors\": %zu,\n  \"metadata\": {\n",
+                eos_model_num_tensors(mm));
         {
             /* Walk a fixed list of well-known Llama / Qwen / generic
              * keys. Each accessor is the public eos_model_meta_*; if
@@ -462,7 +482,8 @@ int main(int argc, char **argv) {
                 const char *v = eos_model_meta_str(mm, *k);
                 if (v == NULL) continue;
                 if (!first) fprintf(stdout, ",\n");
-                fprintf(stdout, "    \"%s\": \"%s\"", *k, v);
+                fprintf(stdout, "    \"%s\": ", *k);
+                print_json_string(stdout, v);
                 first = 0;
             }
             for (k = u64_keys; *k != NULL; ++k) {
