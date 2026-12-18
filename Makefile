@@ -503,7 +503,8 @@ all-checks:
 # server-smoke: build the HTTP/SSE daemon, start it on a free localhost
 # port in the background, curl /healthz and /caps, kill it, and ensure
 # both responses look right. Then run tests/server/test_content_length.sh
-# (#41: malformed Content-Length must be a 400/413, never a crash).
+# (#41: malformed Content-Length must be a 400/413, never a crash) and
+# tests/server/test_error_event_json.sh (error done events are valid JSON).
 # Mirrors the smoke-all contract: failure in any sub-step exits non-zero.
 # Skipped on Windows hosts (the background-job idiom uses POSIX shell
 # features).
@@ -524,6 +525,7 @@ server-smoke: server
 	echo "$$cp" | grep -q '"library_version"' \
 	  || { echo "FAIL: /caps missing library_version"; echo "$$cp"; cat /tmp/eosllm-server.log; exit 1; }; \
 	bash tests/server/test_content_length.sh; \
+	bash tests/server/test_error_event_json.sh; \
 	echo "server-smoke: OK"
 
 # Verifies every EOSI_LOG_ERROR("...") string in src/ is unique so

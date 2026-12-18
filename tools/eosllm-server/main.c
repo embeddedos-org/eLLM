@@ -388,6 +388,28 @@ static int sse_event(SOCKET s, const char *event, const char *data) {
 /* /generate handler                                                   */
 /* ------------------------------------------------------------------ */
 
+/* Copy src into dst (capacity cap, cap >= 1) as the body of a JSON
+ * string: " and \ are backslash-escaped, \n \r \t become their escapes
+ * and other control bytes are dropped. Output that would not fit is cut
+ * at a whole character, never inside an escape, so dst is always valid
+ * JSON string content and NUL-terminated. */
+static void json_escape(char *dst, size_t cap, const char *src) {
+    size_t w = 0;
+    for (; *src != '\0'; ++src) {
+        unsigned char c = (unsigned char)*src;
+        char esc = 0;
+        if      (c == '"' || c == '\\') esc = (char)c;
+        else if (c == '\n')             esc = 'n';
+        else if (c == '\r')             esc = 'r';
+        else if (c == '\t')             esc = 't';
+        else if (c < 0x20)              continue;
+        if (w + (esc ? 2u : 1u) >= cap) break;
+        if (esc) { dst[w++] = '\\'; dst[w++] = esc; }
+        else     { dst[w++] = (char)c; }
+    }
+    dst[w] = '\0';
+}
+
 static void handle_generate(SOCKET s, const char *body, size_t blen) {
     char prompt[8192];
     char model_path[2048];
@@ -442,15 +464,15 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     params.max_context = (uint32_t)(max_tokens + 256);
     st = eos_session_open(m, &params, &ss);
     if (st != EOS_OK || ss == NULL) {
+        /* edetail is capped well under msg so the closing "} always
+         * fits and the event stays valid JSON. */
         char msg[512];
+        char edetail[256];
         const char *e = eos_last_error();
+        json_escape(edetail, sizeof(edetail), e ? e : "");
         snprintf(msg, sizeof(msg),
-                 "{\"reason\":\"error\",\"detail\":\"session_open: %s%s%s\"}",
-                 eos_status_str(st), e ? " (" : "", e ? e : "");
-        if (e) {
-            size_t l = strlen(msg);
-            if (l + 2 < sizeof(msg)) { msg[l-1] = ')'; msg[l] = '"'; msg[l+1] = '}'; msg[l+2] = '\0'; }
-        }
+                 "{\"reason\":\"error\",\"detail\":\"session_open: %s%s%s%s\"}",
+                 eos_status_str(st), e ? " (" : "", edetail, e ? ")" : "");
         (void)sse_event(s, "done", msg);
         if (m) eos_model_close(m);
         return;
