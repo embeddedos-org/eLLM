@@ -1508,12 +1508,11 @@ static void gg_lstr(const char *s) {
     gg_append(s, (size_t)l);
 }
 
-static void test_gguf_synthetic_roundtrip(void) {
-    static const float weights[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
-    const eos_format_vt_t *vt;
-    eos_model_t *m = NULL;
-    eos_status_t s;
+static const float gg_weights[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
 
+/* Fill gg_buf with the minimal valid GGUF described above. */
+static void gg_build_minimal(void) {
+    const float *weights = gg_weights;
     gg_pos = 0;
     /* Header */
     gg_u32(GGUF_MAGIC_LE);
@@ -1540,8 +1539,16 @@ static void test_gguf_synthetic_roundtrip(void) {
         gg_append(&z, 1);
     }
     /* Tensor data */
-    gg_append(weights, sizeof(weights));
+    gg_append(weights, sizeof(gg_weights));
+}
 
+static void test_gguf_synthetic_roundtrip(void) {
+    const float *weights = gg_weights;
+    const eos_format_vt_t *vt;
+    eos_model_t *m = NULL;
+    eos_status_t s;
+
+    gg_build_minimal();
     CHECK(gg_pos <= sizeof(gg_buf), "synthetic GGUF fits in buffer");
 
     /* Open via the registered format vt + an in-memory stream. */
@@ -1568,13 +1575,60 @@ static void test_gguf_synthetic_roundtrip(void) {
         if (t != NULL) {
             CHECK(t->dtype == EOS_DT_F32 && t->rank == 1 && t->dims[0] == 4,
                   "synthetic GGUF: tensor shape + dtype roundtrip");
-            CHECK(t->data_bytes == sizeof(weights),
+            CHECK(t->data_bytes == sizeof(gg_weights),
                   "synthetic GGUF: tensor data_bytes correct");
-            CHECK(memcmp(t->data, weights, sizeof(weights)) == 0,
+            CHECK(memcmp(t->data, weights, sizeof(gg_weights)) == 0,
                   "synthetic GGUF: tensor body bytes roundtrip");
         }
     }
     eos_model_close(m);
+}
+
+/* eos_model_open() must close the file it opened, on success as well as
+ * on failure. It used to leave the stream open after a successful open,
+ * leaking one file handle per model. The OS shim's file_open/file_close
+ * are wrapped with counters for the duration of the test. */
+static eos_os_shim_t g_shim_saved;
+static int g_files_opened, g_files_closed;
+
+static int counting_file_open(const char *path, void **out) {
+    int rc = g_shim_saved.file_open(path, out);
+    if (rc == 0 && *out != NULL) g_files_opened++;
+    return rc;
+}
+static void counting_file_close(void *h) {
+    g_files_closed++;
+    g_shim_saved.file_close(h);
+}
+
+static void test_model_open_closes_file(void) {
+    static const char path[] = "eosllm_test_model_handles.gguf";
+    eosi_registry_t *r = eosi_registry();
+    FILE *f;
+    int i, all_ok = 1;
+
+    gg_build_minimal();
+    f = fopen(path, "wb");
+    CHECK(f != NULL, "model-handles: temp GGUF created");
+    if (f == NULL) return;
+    CHECK(fwrite(gg_buf, 1, gg_pos, f) == gg_pos, "model-handles: temp GGUF written");
+    fclose(f);
+
+    g_shim_saved = r->os;
+    r->os.file_open  = counting_file_open;
+    r->os.file_close = counting_file_close;
+    g_files_opened = g_files_closed = 0;
+    for (i = 0; i < 8; ++i) {
+        eos_model_t *m = NULL;
+        if (eos_model_open(path, &m) != EOS_OK || m == NULL) all_ok = 0;
+        eos_model_close(m);
+    }
+    r->os = g_shim_saved;
+    remove(path);
+
+    CHECK(all_ok, "model-handles: 8 opens of a valid model succeed");
+    CHECK(g_files_opened == 8 && g_files_closed == 8,
+          "model-handles: every successful eos_model_open closes its file");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1677,6 +1731,7 @@ int main(void) {
     test_eos_free();
     test_backend_available();
     test_gguf_synthetic_roundtrip();
+    test_model_open_closes_file();
     test_jsonl_protocol_shape();
 #if EOSLLM_HAVE_KERNEL_AVX2
     test_avx2_q4_k_parity();

@@ -59,13 +59,12 @@ eos_status_t eos_model_open(const char *path, eos_model_t **out_model) {
         if (rc != EOS_OK) continue;
         if (s.seek(handle, 0) != 0) { shim_close(handle); return EOS_E_IO; }
         rc = fmt->open(&s, out_model);
-        /* The format reader takes ownership of the stream on success;
-         * on failure we still need to close it. */
-        if (rc != EOS_OK) {
-            shim_close(handle);
-            return rc;
-        }
-        return EOS_OK;
+        /* Readers copy what they need during open() and do not keep
+         * the stream (see eos_format_vt_t), so it is closed here on
+         * success as well as failure. It used to be left open on
+         * success, leaking one file handle per model opened. */
+        shim_close(handle);
+        return rc;
     }
 
     shim_close(handle);

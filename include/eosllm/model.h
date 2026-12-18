@@ -84,7 +84,9 @@ typedef struct eos_stream {
  * A file-format module implements this vtable. probe() reads up to a
  * few hundred bytes from the stream and returns EOS_OK if it can read
  * the file, EOS_E_FORMAT otherwise. open() parses metadata and tensor
- * descriptors; the actual tensor bytes are loaded lazily.
+ * descriptors and copies whatever it needs out of the stream before it
+ * returns: it must not keep the stream. eos_model_open() closes the
+ * stream once open() returns, whether it succeeded or not.
  */
 typedef struct eos_format_vt {
     const char *name;
