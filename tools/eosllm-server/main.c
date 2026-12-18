@@ -235,6 +235,39 @@ static int parse_content_length(const char *s, size_t *out) {
     return 0;
 }
 
+/* Find a header's value in the header block req[0..header_end) and
+ * return a pointer to the text after its colon, or NULL when absent.
+ * Field names are case-insensitive (RFC 9110 §5.1), so "content-length:"
+ * matches. Only the start of a header line is compared: a name that
+ * appears inside another header's value, or anywhere in the body, is
+ * not a match (#43). The request line is skipped. The first matching
+ * header wins. name must be lowercase ASCII. */
+static const char *find_header(const char *req, size_t header_end,
+                               const char *name) {
+    size_t name_len = strlen(name);
+    const char *line = strstr(req, "\r\n");
+    const char *stop = req + header_end;
+
+    if (line == NULL) return NULL;
+    line += 2;
+    while (line < stop && !(line[0] == '\r' && line[1] == '\n')) {
+        const char *eol = strstr(line, "\r\n");
+        size_t i;
+
+        if (eol == NULL || eol >= stop) return NULL;
+        if ((size_t)(eol - line) > name_len && line[name_len] == ':') {
+            for (i = 0; i < name_len; ++i) {
+                char c = line[i];
+                if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                if (c != name[i]) break;
+            }
+            if (i == name_len) return line + name_len + 1;
+        }
+        line = eol + 2;
+    }
+    return NULL;
+}
+
 static int json_parse_int(const char *cursor) {
     char *end = NULL;
     long  v;
@@ -604,10 +637,10 @@ static void serve_one(SOCKET cli) {
              * used to flow through atoi() into a (size_t) cast, so "-1"
              * became SIZE_MAX and handle_generate() read out of bounds
              * (#41). Malformed -> 400, over the request cap -> 413. */
-            const char *cl = strstr(req, "Content-Length:");
+            const char *cl = find_header(req, header_end, "content-length");
             size_t body_len = 0;
             if (cl != NULL) {
-                int rc = parse_content_length(cl + 15, &body_len);
+                int rc = parse_content_length(cl, &body_len);
                 if (rc < 0) { respond_400(cli, "malformed Content-Length"); return; }
                 if (rc > 0) { respond_413(cli); return; }
             }
