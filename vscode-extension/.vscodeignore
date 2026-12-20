@@ -1,6 +1,7 @@
 .vscode/**
 .vscode-test/**
 src/**
+!src/webview/chat.html
 .gitignore
 .eslintrc.json
 **/tsconfig.json
@@ -8,3 +9,4 @@ src/**
 **/*.ts
 node_modules/**
 scripts/**
+test/**
