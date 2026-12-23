@@ -9,6 +9,7 @@
 const log = document.getElementById("log")!;
 const inp = document.getElementById("prompt") as HTMLInputElement;
 const btn = document.getElementById("send")!;
+const stopBtn = document.getElementById("stop")!;
 const opt = document.getElementById("open-options")!;
 
 let assistantSpan: HTMLSpanElement | null = null;
@@ -33,12 +34,16 @@ function send(): void {
     wrap.appendChild(assistantSpan);
     append(wrap);
 
+    stopBtn.hidden = false;
     void chrome.runtime.sendMessage({
         kind: "generate", prompt: text, maxTokens: 256,
     });
 }
 
 btn.addEventListener("click", send);
+stopBtn.addEventListener("click", () => {
+    void chrome.runtime.sendMessage({ kind: "cancel" });
+});
 inp.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Enter") { send(); }
 });
@@ -56,6 +61,7 @@ chrome.runtime.onMessage.addListener((msg: {
         assistantSpan.appendChild(document.createTextNode(msg.t ?? ""));
         log.scrollTop = log.scrollHeight;
     } else if (msg.kind === "done") {
+        stopBtn.hidden = true;
         const m = document.createElement("div");
         m.className = "meta";
         m.textContent = "[done: " + (msg.reason ?? "?") + ", "
