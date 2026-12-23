@@ -441,7 +441,9 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     }
 
     memset(&params, 0, sizeof(params));
-    params.max_context = (uint32_t)(max_tokens + 256);
+    /* A token covers at least one prompt byte, so this always holds the
+     * prompt and the answer; the engine caps it at the model's context. */
+    params.max_context = (uint32_t)(strlen(prompt) + (size_t)max_tokens + 256u);
     st = eos_session_open(m, &params, &ss);
     if (st != EOS_OK || ss == NULL) {
         char msg[512];
