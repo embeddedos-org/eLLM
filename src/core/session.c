@@ -52,29 +52,26 @@ static void merge_ops(eos_backend_ops_t *dst, const eos_backend_ops_t *src) {
 
 static eos_status_t build_dispatch(eos_backend_ops_t *out) {
     eosi_registry_t *r = eosi_registry();
-    size_t i, j;
-    /* Pass 1: scalar (priority 0) is the baseline. */
+    int64_t done = INT64_MIN;       /* every priority <= done is merged */
+    size_t  i;
     memset(out, 0, sizeof(*out));
-    for (i = 0; i < r->n_backends; ++i) {
-        if (r->backends[i]->priority == 0) {
-            if (r->backends[i]->probe == NULL ||
-                r->backends[i]->probe() == EOS_OK) {
-                merge_ops(out, &r->backends[i]->ops);
-            }
-        }
-    }
-    /* Pass 2: walk in order of increasing priority and override.
-     * For Phase 1 we just iterate twice (low → high) since the
-     * registry is short. */
-    for (j = 1; j < 256; ++j) {
+    /* Walk the registered priorities in ascending order, so that a higher
+     * one overrides a lower one op by op. */
+    for (;;) {
+        int64_t next = INT64_MAX;
         for (i = 0; i < r->n_backends; ++i) {
-            if (r->backends[i]->priority == (int32_t)j) {
-                if (r->backends[i]->probe == NULL ||
-                    r->backends[i]->probe() == EOS_OK) {
-                    merge_ops(out, &r->backends[i]->ops);
-                }
+            int64_t p = r->backends[i]->priority;
+            if (p > done && p < next) next = p;
+        }
+        if (next == INT64_MAX) break;
+        for (i = 0; i < r->n_backends; ++i) {
+            const eos_backend_vt_t *vt = r->backends[i];
+            if (vt->priority == next
+                && (vt->probe == NULL || vt->probe() == EOS_OK)) {
+                merge_ops(out, &vt->ops);
             }
         }
+        done = next;
     }
     if (out->matmul_f32 == NULL) return EOS_E_UNSUPPORTED;
     return EOS_OK;
