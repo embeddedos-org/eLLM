@@ -510,26 +510,27 @@ all-checks:
 # features).
 server-smoke: server
 	@set -e; \
-	port=7787; \
-	$(SERVER_BIN) --port $$port >/tmp/eosllm-server.log 2>&1 & \
+	port=$$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
+	log=$$(mktemp); \
+	$(SERVER_BIN) --port $$port >"$$log" 2>&1 & \
 	pid=$$!; \
-	trap "kill $$pid 2>/dev/null || true" EXIT; \
+	trap "kill $$pid 2>/dev/null || true; rm -f $$log" EXIT; \
 	for i in 1 2 3 4 5 6 7 8 9 10; do \
 	  if curl -sS "http://127.0.0.1:$$port/healthz" >/dev/null 2>&1; then break; fi; \
 	  sleep 0.2; \
 	done; \
 	hz=$$(curl -sS "http://127.0.0.1:$$port/healthz"); \
 	echo "$$hz" | grep -q "ok" \
-	  || { echo "FAIL: /healthz did not return ok"; echo "$$hz"; cat /tmp/eosllm-server.log; exit 1; }; \
+	  || { echo "FAIL: /healthz did not return ok"; echo "$$hz"; cat "$$log"; exit 1; }; \
 	cp=$$(curl -sS "http://127.0.0.1:$$port/caps"); \
 	echo "$$cp" | grep -q '"library_version"' \
-	  || { echo "FAIL: /caps missing library_version"; echo "$$cp"; cat /tmp/eosllm-server.log; exit 1; }; \
+	  || { echo "FAIL: /caps missing library_version"; echo "$$cp"; cat "$$log"; exit 1; }; \
 	echo "$$cp" | grep -q '"eosm_max_version"' \
-	  || { echo "FAIL: /caps missing eosm_max_version"; echo "$$cp"; cat /tmp/eosllm-server.log; exit 1; }; \
+	  || { echo "FAIL: /caps missing eosm_max_version"; echo "$$cp"; cat "$$log"; exit 1; }; \
 	srv_v=$$(echo "$$cp" | sed -n 's/.*"eosm_max_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1); \
 	cli_v=$$(./$(CLI_BIN) --caps | sed -n 's/.*"eosm_max_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1); \
 	[ -n "$$srv_v" ] && [ "$$srv_v" = "$$cli_v" ] \
-	  || { echo "FAIL: /caps eosm_max_version=$$srv_v but --caps reports $$cli_v"; echo "$$cp"; cat /tmp/eosllm-server.log; exit 1; }; \
+	  || { echo "FAIL: /caps eosm_max_version=$$srv_v but --caps reports $$cli_v"; echo "$$cp"; cat "$$log"; exit 1; }; \
 	echo "server-smoke: /caps eosm_max_version=$$srv_v matches --caps"; \
 	bash tests/server/test_content_length.sh; \
 	echo "server-smoke: OK"
