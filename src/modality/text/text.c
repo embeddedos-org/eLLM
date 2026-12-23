@@ -276,7 +276,14 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
 
     if (st == NULL || out_logits == NULL) return EOS_E_INVALID_ARG;
     if (in_token >= st->n_vocab)           return EOS_E_INVALID_ARG;
-    if (st->pos >= st->max_context)        return EOS_E_OUT_OF_MEMORY;
+    if (st->pos >= st->max_context) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "text: the context is full (%u tokens); use "
+                 "a larger max_context or a shorter prompt",
+                 (unsigned)st->max_context);
+        EOSI_LOG_ERROR(msg);
+        return EOS_E_OUT_OF_MEMORY;
+    }
 
     n_embd   = st->n_embd;
     n_head   = st->n_head;
