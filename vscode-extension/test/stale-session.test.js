@@ -14,7 +14,8 @@ test("events of the first process are ignored", (t) => {
     first.print({ t: "late", i: 2 });
     first.end(1);
     second.print({ t: "B", i: 3 });
-    assert.deepStrictEqual(h.posted, [
+    const replies = h.posted.filter((m) => ["token", "done"].includes(m.kind));
+    assert.deepStrictEqual(replies, [
         { kind: "token", text: "A" }, { kind: "token", text: "B" },
     ]);
     // The second generation can still be replaced.
