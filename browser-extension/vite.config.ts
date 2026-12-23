@@ -5,13 +5,28 @@ import manifest from "./manifest.json";
 // Bundle the extension via @crxjs/vite-plugin so manifest paths get
 // rewritten to the dist/ output filenames + the dev-server reload
 // machinery is wired up automatically when running `vite`.
-export default defineConfig({
+//
+// `vite build --mode firefox` builds for Firefox, which has no service
+// workers for extensions and runs background.scripts instead.
+export default defineConfig(({ mode }) => ({
     plugins: [
-        // @ts-ignore — manifest type narrowing
-        crx({ manifest })
+        mode === "firefox"
+            // @ts-ignore — manifest type narrowing
+            ? crx({
+                manifest: {
+                    ...manifest,
+                    background: {
+                        scripts: [manifest.background.service_worker],
+                        type: "module",
+                    },
+                },
+                browser: "firefox",
+            })
+            // @ts-ignore — manifest type narrowing
+            : crx({ manifest })
     ],
     build: {
-        outDir: "dist",
+        outDir: mode === "firefox" ? "dist-firefox" : "dist",
         emptyOutDir: true,
         rollupOptions: {
             // Keep individual entries; the extension can't be a single
@@ -24,4 +39,4 @@ export default defineConfig({
             }
         }
     }
-});
+}));
