@@ -277,6 +277,33 @@ static int parse_count(const char *opt, const char *s, int *out) {
     return 0;
 }
 
+/*
+ * Length of the UTF-8 character at p (n >= 1 bytes available):
+ *   1..4  a complete, valid character;
+ *   0     a valid start that needs more bytes;
+ *   -1    not UTF-8.
+ */
+static int utf8_char_len(const unsigned char *p, size_t n) {
+    unsigned char c = p[0];
+    size_t need, k;
+    if (c < 0x80) return 1;
+    if      (c >= 0xC2 && c <= 0xDF) need = 2;
+    else if (c >= 0xE0 && c <= 0xEF) need = 3;
+    else if (c >= 0xF0 && c <= 0xF4) need = 4;
+    else return -1;
+    for (k = 1; k < need && k < n; ++k) {
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (k == 1) {
+            if (c == 0xE0) lo = 0xA0;       /* overlong */
+            if (c == 0xED) hi = 0x9F;       /* surrogates */
+            if (c == 0xF0) lo = 0x90;       /* overlong */
+            if (c == 0xF4) hi = 0x8F;       /* above U+10FFFF */
+        }
+        if (p[k] < lo || p[k] > hi) return -1;
+    }
+    return n < need ? 0 : (int)need;
+}
+
 int main(int argc, char **argv) {
     const char *model_path = NULL;
     const char *prompt     = NULL;
@@ -571,6 +598,9 @@ int main(int argc, char **argv) {
 
     {
         int n_emitted = 0;
+        /* Start of a UTF-8 character that later tokens complete. */
+        unsigned char held[4];
+        size_t        n_held = 0;
         const char *reason = "max";
         /* The greedy scheduler returns the end-of-sequence id like any
          * other token, so the stop is decided here. A model without
@@ -598,11 +628,35 @@ int main(int argc, char **argv) {
             if (s == EOS_OK && len <= sizeof(buf)) {
                 if (stream_jsonl) {
                     /* Emit one line per token: minimal JSON-encoded text
-                     * + token id. Escapes ", \, control bytes. */
-                    char enc[256];
-                    size_t w = 0, k;
-                    for (k = 0; k < len && w < sizeof(enc) - 6; ++k) {
-                        unsigned char c = (unsigned char)buf[k];
+                     * + token id. Escapes ", \, control bytes. The text
+                     * must be valid UTF-8, so an unfinished character
+                     * waits in held. A byte takes at most three
+                     * characters (U+FFFD). */
+                    unsigned char text[sizeof(held) + sizeof(buf)];
+                    char   enc[3 * sizeof(text) + 1];
+                    size_t w = 0, k = 0, n = n_held + len;
+                    memcpy(text, held, n_held);
+                    memcpy(text + n_held, buf, len);
+                    n_held = 0;
+                    while (k < n) {
+                        unsigned char c = text[k];
+                        int cl = utf8_char_len(text + k, n - k);
+                        if (cl == 0 && i + 1 < n_predict) {
+                            n_held = n - k;
+                            memcpy(held, text + k, n_held);
+                            break;
+                        }
+                        if (cl <= 0) {
+                            memcpy(enc + w, "\xEF\xBF\xBD", 3);
+                            w += 3; k++;
+                            continue;
+                        }
+                        if (cl > 1) {
+                            memcpy(enc + w, text + k, (size_t)cl);
+                            w += (size_t)cl; k += (size_t)cl;
+                            continue;
+                        }
+                        k++;
                         if (c == '"' || c == '\\') { enc[w++] = '\\'; enc[w++] = (char)c; }
                         else if (c == '\n') { enc[w++] = '\\'; enc[w++] = 'n'; }
                         else if (c == '\r') { enc[w++] = '\\'; enc[w++] = 'r'; }
