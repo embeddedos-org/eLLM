@@ -313,16 +313,19 @@ static void render_caps_json(char *out, size_t cap) {
 /* HTTP response shapers                                               */
 /* ------------------------------------------------------------------ */
 
-static void respond_text(SOCKET s, int status, const char *reason,
-                         const char *content_type, const char *body) {
+/* extra is NULL or complete header lines, each ending in CRLF. */
+static void respond_with(SOCKET s, int status, const char *reason,
+                         const char *content_type, const char *extra,
+                         const char *body) {
     char headers[1024];
     size_t blen = body ? strlen(body) : 0;
     snprintf(headers, sizeof(headers),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
-        "Connection: close\r\n",
-        status, reason, content_type, blen);
+        "Connection: close\r\n"
+        "%s",
+        status, reason, content_type, blen, extra ? extra : "");
     append_cors(headers, sizeof(headers));
     /* Two CRLFs total (header sep + after status/header block ends) */
     {
@@ -337,6 +340,11 @@ static void respond_text(SOCKET s, int status, const char *reason,
     if (body && blen > 0) (void)send_all(s, body, blen);
 }
 
+static void respond_text(SOCKET s, int status, const char *reason,
+                         const char *content_type, const char *body) {
+    respond_with(s, status, reason, content_type, NULL, body);
+}
+
 static void respond_404(SOCKET s) {
     respond_text(s, 404, "Not Found", "text/plain",
                  "404 not found\n");
@@ -346,8 +354,8 @@ static void respond_400(SOCKET s, const char *why) {
     snprintf(body, sizeof(body), "400 bad request: %s\n", why);
     respond_text(s, 400, "Bad Request", "text/plain", body);
 }
-static void respond_405(SOCKET s) {
-    respond_text(s, 405, "Method Not Allowed", "text/plain",
+static void respond_405(SOCKET s, const char *allow_header) {
+    respond_with(s, 405, "Method Not Allowed", "text/plain", allow_header,
                  "405 method not allowed\n");
 }
 static void respond_413(SOCKET s) {
@@ -634,11 +642,13 @@ static void serve_one(SOCKET cli) {
             handle_generate(cli, req + header_end, body_len);
             return;
         }
-        if (strcmp(method, "GET") == 0 || strcmp(method, "POST") == 0) {
+        if (strcmp(path, "/generate") == 0) {
+            respond_405(cli, "Allow: POST, OPTIONS\r\n");
+        } else if (strcmp(path, "/healthz") == 0 || strcmp(path, "/caps") == 0) {
+            respond_405(cli, "Allow: GET, OPTIONS\r\n");
+        } else {
             respond_404(cli);
-            return;
         }
-        respond_405(cli);
     }
 }
 
