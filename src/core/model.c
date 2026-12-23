@@ -38,7 +38,12 @@ eos_status_t eos_model_open(const char *path, eos_model_t **out_model) {
 
     if (path == NULL || out_model == NULL) return EOS_E_INVALID_ARG;
     *out_model = NULL;
-    if (!r->os_provided || r->os.file_open == NULL) return EOS_E_UNSUPPORTED;
+    if (!r->os_provided || r->os.file_open == NULL || r->os.file_read == NULL
+        || r->os.file_seek == NULL || r->os.file_size == NULL) {
+        EOSI_LOG_ERROR("eos_model_open: the OS shim has no file_open, file_read, "
+                       "file_seek or file_size");
+        return EOS_E_UNSUPPORTED;
+    }
     if (r->n_formats == 0) return EOS_E_UNSUPPORTED;
 
     if (r->os.file_open(path, &handle) != 0 || handle == NULL) {
