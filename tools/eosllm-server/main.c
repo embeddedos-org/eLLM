@@ -89,8 +89,8 @@
 
 static const char *g_allow_origin = NULL;   /* CORS allow-list */
 
-static void usage(void) {
-    fprintf(stderr,
+static void usage(FILE *to) {
+    fprintf(to,
         "Usage: eosllm-server [--port N] [--bind ADDR] [--allow-origin ORIG]\n"
         "\n"
         "Defaults: --port 7777 --bind 127.0.0.1\n"
@@ -660,12 +660,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--bind")          && i + 1 < argc) bind_addr = argv[++i];
         else if (!strcmp(argv[i], "--allow-origin")  && i + 1 < argc) g_allow_origin = argv[++i];
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
-            { usage(); return 0; }
+            { usage(stdout); return 0; }
         else if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V"))
             { printf("eosllm-server %s engine=%s abi=%d\n",
                      EOSLLM_SERVER_VERSION, eos_version_string(),
                      eos_abi_version()); return 0; }
-        else { usage(); return 2; }
+        else { usage(stderr); return 2; }
     }
 
     if (port <= 0 || port > 65535) { fprintf(stderr, "bad --port\n"); return 2; }
