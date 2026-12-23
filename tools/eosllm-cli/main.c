@@ -472,6 +472,33 @@ int main(int argc, char **argv) {
                 fprintf(stdout, "    \"%s\": %llu", *k, (unsigned long long)v);
                 first = 0;
             }
+            /* The hyperparameters live under the architecture's own name. */
+            {
+                static const char *arch_u64[] = {
+                    "context_length", "embedding_length", "block_count",
+                    "feed_forward_length", "attention.head_count",
+                    "attention.head_count_kv", "rope.dimension_count", NULL,
+                };
+                static const char *arch_f32[] = {
+                    "attention.layer_norm_rms_epsilon", "rope.freq_base", NULL,
+                };
+                const char *arch = eos_model_meta_str(mm, "general.architecture");
+                char key[128];
+                for (k = arch_u64; arch != NULL && *k != NULL; ++k) {
+                    uint64_t v = 0;
+                    int n = snprintf(key, sizeof(key), "%s.%s", arch, *k);
+                    if (n < 0 || (size_t)n >= sizeof(key)) continue;
+                    if (eos_model_meta_u64(mm, key, &v) != EOS_OK) continue;
+                    fprintf(stdout, ",\n    \"%s\": %llu", key, (unsigned long long)v);
+                }
+                for (k = arch_f32; arch != NULL && *k != NULL; ++k) {
+                    float v = 0.0f;
+                    int n = snprintf(key, sizeof(key), "%s.%s", arch, *k);
+                    if (n < 0 || (size_t)n >= sizeof(key)) continue;
+                    if (eos_model_meta_f32(mm, key, &v) != EOS_OK) continue;
+                    fprintf(stdout, ",\n    \"%s\": %.9g", key, (double)v);
+                }
+            }
             fprintf(stdout, "\n  }\n}\n");
         }
         eos_model_close(mm);
