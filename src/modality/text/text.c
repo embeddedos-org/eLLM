@@ -274,7 +274,7 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
     uint32_t L, h, p, i;
     size_t   kv_stride;
 
-    if (st == NULL || out_logits == NULL) return EOS_E_INVALID_ARG;
+    if (st == NULL) return EOS_E_INVALID_ARG;
     if (in_token >= st->n_vocab)           return EOS_E_INVALID_ARG;
     if (st->pos >= st->max_context)        return EOS_E_OUT_OF_MEMORY;
 
@@ -423,7 +423,7 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
     }
 
     /* 3. Final norm + output projection. */
-    {
+    if (out_logits != NULL) {
         eos_status_t r = st->ops->rmsnorm(
             x, (const float *)eosi_tensor_data(st->output_norm), st->rms_eps,
             xn, 1, n_embd);
