@@ -598,16 +598,17 @@ int main(int argc, char **argv) {
             if (s == EOS_OK && len <= sizeof(buf)) {
                 if (stream_jsonl) {
                     /* Emit one line per token: minimal JSON-encoded text
-                     * + token id. Escapes ", \, control bytes. */
-                    char enc[256];
+                     * + token id. Escapes ", \, control bytes; a byte takes
+                     * at most six characters (\u00XX). */
+                    char enc[6 * sizeof(buf) + 1];
                     size_t w = 0, k;
-                    for (k = 0; k < len && w < sizeof(enc) - 6; ++k) {
+                    for (k = 0; k < len; ++k) {
                         unsigned char c = (unsigned char)buf[k];
                         if (c == '"' || c == '\\') { enc[w++] = '\\'; enc[w++] = (char)c; }
                         else if (c == '\n') { enc[w++] = '\\'; enc[w++] = 'n'; }
                         else if (c == '\r') { enc[w++] = '\\'; enc[w++] = 'r'; }
                         else if (c == '\t') { enc[w++] = '\\'; enc[w++] = 't'; }
-                        else if (c < 0x20)  { /* drop other control bytes */ }
+                        else if (c < 0x20)  { w += (size_t)snprintf(enc + w, 7, "\\u%04x", c); }
                         else                { enc[w++] = (char)c; }
                     }
                     enc[w] = '\0';

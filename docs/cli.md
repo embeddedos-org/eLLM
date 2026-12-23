@@ -57,7 +57,7 @@ record:
 
 | Key | Type | Notes |
 |---|---|---|
-| `t` | string | Tokenizer-decoded UTF-8 text for this token. JSON-escaped: `"` → `\"`, `\` → `\\`, `\n` → `\\n`, `\r` → `\\r`, `\t` → `\\t`. Other control bytes are dropped. |
+| `t` | string | Tokenizer-decoded UTF-8 text for this token. JSON-escaped: `"` → `\"`, `\` → `\\`, `\n` → `\\n`, `\r` → `\\r`, `\t` → `\\t`. Other control bytes → `\u00XX`. |
 | `i` | integer | Raw token id from the model's vocabulary. |
 
 ### Terminator record
