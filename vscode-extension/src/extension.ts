@@ -137,6 +137,11 @@ class EosllmSession extends EventEmitter {
 // Binary discovery
 // ---------------------------------------------------------------------
 
+const CLI_NOT_FOUND =
+    "eosllm-cli not found. Download the package for your platform from " +
+    "https://github.com/embeddedos-org/eLLM/releases, extract it, and set " +
+    "eosllm.binDir to its bin folder.";
+
 function defaultBinDir(ctx: vscode.ExtensionContext): string {
     return path.join(ctx.globalStorageUri.fsPath, "bin");
 }
@@ -210,9 +215,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
         const maxTokens = cfg.get<number>("maxTokens") ?? 256;
 
         if (cliPath === null) {
-            void vscode.window.showErrorMessage(
-                "eosllm-cli binary not found. Run `npm run postinstall` " +
-                "or set eosllm.binDir in settings.");
+            void vscode.window.showErrorMessage(CLI_NOT_FOUND);
             return;
         }
         if (modelPath.length === 0 || !fs.existsSync(modelPath)) {
@@ -266,8 +269,7 @@ async function runPromptCommand(ctx: vscode.ExtensionContext): Promise<void> {
     const maxTokens = cfg.get<number>("maxTokens") ?? 256;
 
     if (cliPath === null) {
-        void vscode.window.showErrorMessage(
-            "eosllm-cli binary not found.");
+        void vscode.window.showErrorMessage(CLI_NOT_FOUND);
         return;
     }
     if (modelPath.length === 0 || !fs.existsSync(modelPath)) {
@@ -310,7 +312,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (cliPath === null) {
         const dir = defaultBinDir(ctx);
         console.warn(
-            `[eosllm] no binary at ${dir}. Run scripts/postinstall.js to fetch one.`);
+            `[eosllm] no binary at ${dir}.`);
     } else {
         console.log(`[eosllm] using binary at ${cliPath}`);
     }

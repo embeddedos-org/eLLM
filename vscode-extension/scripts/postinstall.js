@@ -4,14 +4,9 @@
  * Downloads the platform-matching eosllm-cli binary from the engine's
  * GitHub Releases page and unpacks it into the extension's binDir.
  *
- * Runs at:
- *   1. `npm install` (development) — places binaries under ./bin so
- *      F5 development host finds them.
- *   2. First launch of the published extension — VS Code calls this
- *      via "scripts.postinstall" when the .vsix is unpacked. The
- *      target directory is the extension's globalStorage path; we
- *      detect that via the env var the extension exports on activate
- *      ($EOSLLM_BIN_DIR), or fall back to ./bin if not set.
+ * Runs on `npm install` in a development checkout and places the binaries
+ * under ./bin, or in $EOSLLM_BIN_DIR if that is set. VS Code does not run
+ * it for an installed extension.
  *
  * Pulls the *latest* engine release tag matching `v*` from
  * https://api.github.com/repos/embeddedos-org/eosllm/releases.
@@ -73,8 +68,7 @@ function httpGet(url, headers) {
 async function main() {
     const asset = detectPlatformAsset();
 
-    // Resolve binDir. Prefer the env var the extension exports; else
-    // ./bin (development).
+    // $EOSLLM_BIN_DIR if set, else ./bin.
     const binDir = process.env.EOSLLM_BIN_DIR
         || path.join(__dirname, "..", "bin");
     fs.mkdirSync(binDir, { recursive: true });
