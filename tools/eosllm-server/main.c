@@ -350,6 +350,14 @@ static void respond_405(SOCKET s) {
     respond_text(s, 405, "Method Not Allowed", "text/plain",
                  "405 method not allowed\n");
 }
+static void respond_411(SOCKET s) {
+    respond_text(s, 411, "Length Required", "text/plain",
+                 "411 length required: send Content-Length\n");
+}
+static void respond_501(SOCKET s) {
+    respond_text(s, 501, "Not Implemented", "text/plain",
+                 "501 transfer codings are not supported: send Content-Length\n");
+}
 static void respond_413(SOCKET s) {
     respond_text(s, 413, "Payload Too Large", "text/plain",
                  "413 payload too large\n");
@@ -524,6 +532,22 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
 /* Per-request loop                                                    */
 /* ------------------------------------------------------------------ */
 
+/* True when the header block req[0..header_end) has a field called name.
+ * Field names are case-insensitive (RFC 9110 5.1). */
+static int has_header(const char *req, size_t header_end, const char *name) {
+    size_t nlen = strlen(name), i, k;
+    for (i = 0; i + 2 + nlen < header_end; ++i) {
+        if (req[i] != '\r' || req[i + 1] != '\n') continue;
+        for (k = 0; k < nlen; ++k) {
+            char c = req[i + 2 + k];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != name[k]) break;
+        }
+        if (k == nlen && req[i + 2 + nlen] == ':') return 1;
+    }
+    return 0;
+}
+
 static void serve_one(SOCKET cli) {
     static char req[HTTP_MAX_REQ_BYTES + 1];
     size_t total = 0;
@@ -608,7 +632,11 @@ static void serve_one(SOCKET cli) {
              * (#41). Malformed -> 400, over the request cap -> 413. */
             const char *cl = strstr(req, "Content-Length:");
             size_t body_len = 0;
-            if (cl != NULL) {
+            if (has_header(req, header_end, "transfer-encoding")) {
+                respond_501(cli); return;
+            }
+            if (cl == NULL) { respond_411(cli); return; }
+            {
                 int rc = parse_content_length(cl + 15, &body_len);
                 if (rc < 0) { respond_400(cli, "malformed Content-Length"); return; }
                 if (rc > 0) { respond_413(cli); return; }
