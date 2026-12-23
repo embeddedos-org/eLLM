@@ -386,6 +386,26 @@ static int sse_event(SOCKET s, const char *event, const char *data) {
     return send_all(s, buf, (size_t)n);
 }
 
+/* Send the done event for a failed engine call: its name, its status and,
+ * when the engine left one, the eos_last_error() message. */
+static void sse_engine_error(SOCKET s, const char *call, eos_status_t st) {
+    char        esc[600];
+    char        msg[800];
+    const char *e = eos_last_error();
+    size_t      w = 0;
+    for (; e != NULL && *e != '\0' && w < sizeof(esc) - 3; ++e) {
+        unsigned char c = (unsigned char)*e;
+        if (c < 0x20) c = ' ';
+        if (c == '"' || c == '\\') esc[w++] = '\\';
+        esc[w++] = (char)c;
+    }
+    esc[w] = '\0';
+    snprintf(msg, sizeof(msg),
+             "{\"reason\":\"error\",\"detail\":\"%s: %s%s%s%s\"}",
+             call, eos_status_str(st), w ? " (" : "", esc, w ? ")" : "");
+    (void)sse_event(s, "done", msg);
+}
+
 /* ------------------------------------------------------------------ */
 /* /generate handler                                                   */
 /* ------------------------------------------------------------------ */
@@ -431,11 +451,7 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     if (model_path[0] != '\0') {
         st = eos_model_open(model_path, &m);
         if (st != EOS_OK || m == NULL) {
-            char msg[512];
-            snprintf(msg, sizeof(msg),
-                     "{\"reason\":\"error\",\"detail\":\"model_open: %s\"}",
-                     eos_status_str(st));
-            (void)sse_event(s, "done", msg);
+            sse_engine_error(s, "model_open", st);
             return;
         }
     }
@@ -460,11 +476,7 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
 
     st = eos_session_feed(ss, EOS_MODALITY_TEXT, prompt, strlen(prompt));
     if (st != EOS_OK) {
-        char msg[512];
-        snprintf(msg, sizeof(msg),
-                 "{\"reason\":\"error\",\"detail\":\"feed: %s\"}",
-                 eos_status_str(st));
-        (void)sse_event(s, "done", msg);
+        sse_engine_error(s, "feed", st);
         eos_session_close(ss);
         if (m) eos_model_close(m);
         return;
