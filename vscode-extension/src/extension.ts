@@ -253,6 +253,9 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
 // Command implementations
 // ---------------------------------------------------------------------
 
+/** Created by the first "Run prompt". */
+let output: vscode.OutputChannel | null = null;
+
 async function runPromptCommand(ctx: vscode.ExtensionContext): Promise<void> {
     const prompt = await vscode.window.showInputBox({
         prompt:      "eosllm prompt",
@@ -276,7 +279,11 @@ async function runPromptCommand(ctx: vscode.ExtensionContext): Promise<void> {
         return;
     }
 
-    const out = vscode.window.createOutputChannel("eosllm");
+    if (output === null) {
+        output = vscode.window.createOutputChannel("eosllm");
+        ctx.subscriptions.push(output);
+    }
+    const out = output;
     out.show(true);
     out.appendLine(`> ${prompt}`);
 
