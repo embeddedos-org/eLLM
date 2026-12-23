@@ -284,7 +284,8 @@ async function runPromptCommand(ctx: vscode.ExtensionContext): Promise<void> {
     sess.on("token", (tok: TokenLine) => out.append(tok.t));
     sess.on("done",  (d: DoneLine) => {
         out.appendLine("");
-        out.appendLine(`[done: ${d.reason}, ${d.n_tokens} tokens]`);
+        const detail = d.detail ? `: ${d.detail}` : "";
+        out.appendLine(`[done: ${d.reason}, ${d.n_tokens} tokens${detail}]`);
     });
     sess.start(prompt);
 }
