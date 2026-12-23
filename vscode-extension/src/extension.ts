@@ -241,8 +241,9 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
             this.postDone(d);
             const dt = (Date.now() - t0) / 1000;
             const tps = dt > 0 ? Math.round(nTokens / dt) : 0;
+            const icon = d.reason === "error" ? "$(error)" : "$(check)";
             this.status.text =
-                `$(check) eosllm: ${d.reason}, ${nTokens} tok @ ${tps} tok/s`;
+                `${icon} eosllm: ${d.reason}, ${nTokens} tok @ ${tps} tok/s`;
             this.session = null;
         });
         sess.start(msg.prompt);
