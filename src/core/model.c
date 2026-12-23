@@ -24,6 +24,17 @@ static int     shim_seek (void *opaque, int64_t offset);
 static int64_t shim_size (void *opaque);
 static void    shim_close(void *opaque);
 
+/* Message for a reader that failed without leaving one. */
+static void describe_failure(eos_status_t rc) {
+    if (rc == EOS_E_OUT_OF_MEMORY) {
+        EOSI_LOG_ERROR("eos_model_open: not enough memory to load the model");
+    } else if (rc == EOS_E_IO) {
+        EOSI_LOG_ERROR("eos_model_open: reading the model file failed");
+    } else {
+        EOSI_LOG_ERROR("eos_model_open: the model file is truncated or malformed");
+    }
+}
+
 eos_status_t eos_model_open(const char *path, eos_model_t **out_model) {
     eosi_registry_t *r = eosi_registry();
     eos_stream_t  s;
@@ -54,15 +65,24 @@ eos_status_t eos_model_open(const char *path, eos_model_t **out_model) {
     for (i = 0; i < r->n_formats; ++i) {
         const eos_format_vt_t *fmt = r->formats[i];
         if (fmt->probe == NULL) continue;
-        if (s.seek(handle, 0) != 0) { shim_close(handle); return EOS_E_IO; }
+        if (s.seek(handle, 0) != 0) {
+            shim_close(handle);
+            describe_failure(EOS_E_IO);
+            return EOS_E_IO;
+        }
         rc = fmt->probe(&s);
         if (rc != EOS_OK) continue;
-        if (s.seek(handle, 0) != 0) { shim_close(handle); return EOS_E_IO; }
+        if (s.seek(handle, 0) != 0) {
+            shim_close(handle);
+            describe_failure(EOS_E_IO);
+            return EOS_E_IO;
+        }
         rc = fmt->open(&s, out_model);
         /* The format reader takes ownership of the stream on success;
          * on failure we still need to close it. */
         if (rc != EOS_OK) {
             shim_close(handle);
+            if (eos_last_error() == NULL) describe_failure(rc);
             return rc;
         }
         return EOS_OK;
