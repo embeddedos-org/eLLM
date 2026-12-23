@@ -665,7 +665,14 @@ int main(int argc, char **argv) {
             { printf("eosllm-server %s engine=%s abi=%d\n",
                      EOSLLM_SERVER_VERSION, eos_version_string(),
                      eos_abi_version()); return 0; }
-        else { usage(); return 2; }
+        else {
+            int known = !strcmp(argv[i], "--port") || !strcmp(argv[i], "--bind")
+                     || !strcmp(argv[i], "--allow-origin");
+            fprintf(stderr, known ? "option '%s' needs a value\n"
+                                  : "unknown option '%s'\n", argv[i]);
+            usage();
+            return 2;
+        }
     }
 
     if (port <= 0 || port > 65535) { fprintf(stderr, "bad --port\n"); return 2; }
