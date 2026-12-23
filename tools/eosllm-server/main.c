@@ -473,6 +473,12 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     {
         int i;
         int n_emitted = 0;
+        const char *reason = "max";
+        /* The scheduler returns the end-of-sequence id like any other
+         * token, so the stop is decided here, as in eosllm-cli. */
+        uint64_t eos_id = 0;
+        int      have_eos =
+            (eos_model_meta_u64(m, "tokenizer.ggml.eos_token_id", &eos_id) == EOS_OK);
         uint64_t t0 = 0;
         const eos_os_shim_t *os; /* unused but reminder */
         (void)os;
@@ -483,6 +489,7 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
             char     ev[256];
             st = eos_session_step(ss, &tok);
             if (st != EOS_OK) break;
+            if (have_eos && (uint64_t)tok == eos_id) { reason = "eos"; break; }
             st = eos_session_decode(ss, &tok, 1, buf, &len);
             if (st == EOS_OK && len <= sizeof(buf)) {
                 /* Encode token as a small JSON object. We only need to
@@ -510,7 +517,7 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
             char msg[256];
             snprintf(msg, sizeof(msg),
                      "{\"reason\":\"%s\",\"n_tokens\":%d}",
-                     (st == EOS_OK ? "max" : eos_status_str(st)),
+                     (st == EOS_OK ? reason : eos_status_str(st)),
                      n_emitted);
             (void)sse_event(s, "done", msg);
         }
