@@ -80,7 +80,7 @@
         "eosllm.binDir": {
           "type": "string",
           "default": "",
-          "description": "Directory containing eosllm-cli (default: extension global storage; the postinstall script downloads the platform-matching engine binary on first launch)."
+          "description": "Directory containing eosllm-cli: the bin folder of an extracted release package from https://github.com/embeddedos-org/eLLM/releases. Default: the bin folder in the extension's global storage."
         }
       }
     }
@@ -89,6 +89,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -p . -w",
+    "test": "node --test",
     "postinstall": "node ./scripts/postinstall.js",
     "package": "vsce package",
     "publish": "vsce publish"
