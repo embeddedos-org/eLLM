@@ -73,7 +73,8 @@
           "description": "Absolute path to a GGUF model file. Required to run prompts."
         },
         "eosllm.maxTokens": {
-          "type": "number",
+          "type": "integer",
+          "minimum": 1,
           "default": 256,
           "description": "Upper bound on tokens emitted per generation."
         },
@@ -89,6 +90,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -p . -w",
+    "test": "node --test",
     "postinstall": "node ./scripts/postinstall.js",
     "package": "vsce package",
     "publish": "vsce publish"
