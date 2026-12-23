@@ -16,7 +16,7 @@ def _find_convert_binary() -> str | None:
     """Locate the C-side binary. Searches:
        1. $EOSLLM_CONVERT_BIN env override
        2. tools/eosllm-convert/eosllm-convert relative to this file
-       3. PATH
+       3. PATH, except for this wrapper itself
     """
     env = os.environ.get("EOSLLM_CONVERT_BIN")
     if env and os.path.isfile(env) and os.access(env, os.X_OK):
@@ -26,7 +26,26 @@ def _find_convert_binary() -> str | None:
     candidate = os.path.join(repo_root, "tools", "eosllm-convert", "eosllm-convert")
     if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
         return candidate
-    return shutil.which("eosllm-convert")
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        found = shutil.which("eosllm-convert", path=folder) if folder else None
+        if found and not _is_wrapper(found):
+            return found
+    return None
+
+
+def _is_wrapper(path: str) -> bool:
+    """True for this program itself: pip installs it under the same name
+    as the C binary, as a script (or a launcher on Windows)."""
+    try:
+        if os.path.samefile(path, sys.argv[0]):
+            return True
+    except OSError:
+        pass
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def cmd_from_hf(args: argparse.Namespace) -> int:
