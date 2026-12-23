@@ -58,6 +58,13 @@ event: token
 data: {"t":"foo","i":42}
 ```
 
+`t` is always valid UTF-8. When a character is spread over several
+tokens, its bytes are held back: those tokens have `"t":""` and the one
+that completes the character carries it. Bytes that never form a
+character, or are still incomplete at `max_tokens`, are sent as U+FFFD.
+If the model ends the text inside a character, the unfinished bytes are
+left out.
+
 After the last token (or on error) a single `done` event is emitted:
 
 ```
