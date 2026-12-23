@@ -623,6 +623,9 @@ clean:
 	      $(FUZZ_EOSM_BIN) $(FUZZ_SEED_BIN) \
 	      $(FUZZ_GGUF_BIN) $(FUZZ_GGUF_SEED) \
 	      .determinism.run1 .determinism.run2 .determinism.run3
+	rm -rf $(addsuffix .dSYM,$(TEST_BIN) $(CLI_BIN) $(BENCH_BIN) $(CONVERT_BIN) \
+	      $(SERVER_BIN) $(FUZZ_EOSM_BIN) $(FUZZ_SEED_BIN) $(FUZZ_GGUF_BIN) \
+	      $(FUZZ_GGUF_SEED))
 
 # ---------------------------------------------------------------------
 # Sanitize: clean + rebuild + run tests with ASan + UBSan.
