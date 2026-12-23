@@ -571,6 +571,7 @@ int main(int argc, char **argv) {
 
     {
         int n_emitted = 0;
+        const uint64_t t0 = eosi_now_ns();
         const char *reason = "max";
         /* The greedy scheduler returns the end-of-sequence id like any
          * other token, so the stop is decided here. A model without
@@ -622,9 +623,12 @@ int main(int argc, char **argv) {
             }
         }
         if (stream_jsonl) {
+            const uint64_t ns = eosi_now_ns() - t0;
+            const double   rate = (ns > 0) ? (double)n_emitted * 1e9 / (double)ns : 0.0;
             fprintf(stdout, "{\"done\":true,\"reason\":\"%s\","
-                            "\"n_tokens\":%d,\"ms\":0,\"tok_per_s\":0}\n",
-                    reason, n_emitted);
+                            "\"n_tokens\":%d,\"ms\":%llu,\"tok_per_s\":%llu}\n",
+                    reason, n_emitted, (unsigned long long)(ns / 1000000u),
+                    (unsigned long long)rate);
             fflush(stdout);
         } else {
             fputc('\n', stdout);
