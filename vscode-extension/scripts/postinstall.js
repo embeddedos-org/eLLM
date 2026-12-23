@@ -86,8 +86,7 @@ async function main() {
     const releases = JSON.parse(releasesJson.toString("utf8"));
     const latest = releases.find((r) => /^v\d/.test(r.tag_name) && !r.draft);
     if (!latest) {
-        console.error(`[eosllm] no eligible release tag found`);
-        process.exit(1);
+        throw new Error("no eligible release tag found");
     }
     console.log(`[eosllm] latest release: ${latest.tag_name}`);
 
@@ -96,9 +95,8 @@ async function main() {
         .map((a) => a.browser_download_url)
         .find((u) => u.endsWith(asset.suffix));
     if (!assetUrl) {
-        console.error(
-            `[eosllm] release ${latest.tag_name} has no asset matching ${asset.suffix}`);
-        process.exit(1);
+        throw new Error(
+            `release ${latest.tag_name} has no asset matching ${asset.suffix}`);
     }
     console.log(`[eosllm] downloading ${assetUrl}`);
 
@@ -143,8 +141,7 @@ async function main() {
     }
     const srcBin = findBinDir(extractDir);
     if (!srcBin) {
-        console.error(`[eosllm] no bin/ directory inside ${extractDir}`);
-        process.exit(1);
+        throw new Error(`no bin/ directory inside ${extractDir}`);
     }
 
     for (const fname of fs.readdirSync(srcBin)) {
@@ -165,5 +162,12 @@ async function main() {
 
 main().catch((err) => {
     console.error(`[eosllm] postinstall failed: ${err.message}`);
+    // During `npm install` a failure would undo the whole installation,
+    // and the extension can be built without the binary.
+    if (["install", "ci"].includes(process.env.npm_command)) {
+        console.error("[eosllm] continuing without the engine binary; build " +
+            "it with `make cli` and set eosllm.binDir to its folder");
+        return;
+    }
     process.exit(1);
 });
