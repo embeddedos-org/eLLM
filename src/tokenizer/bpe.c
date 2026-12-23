@@ -89,6 +89,10 @@ typedef struct {
     uint32_t     bos_id;
     uint32_t     eos_id;
 
+    /* tokenizer.ggml.model is "gpt2": token strings hold one printable
+     * character per byte (see gpt2_byte_char). */
+    int          gpt2;
+
     /* Recorded `tokenizer.ggml.pre` (interned in the model's pool). */
     const char  *pre_scheme;
 } bpe_state_t;
@@ -262,6 +266,43 @@ static int parse_byte_token(const char *s, uint32_t len) {
     else if (lo >= 'a' && lo <= 'f') lo -= 'a' - 10;
     else return -1;
     return (hi << 4) | lo;
+}
+
+/*
+ * GPT-2's bytes_to_unicode(): printable Latin-1 bytes stand for
+ * themselves; the other 68 bytes, in order, are U+0100..U+0143. Space is
+ * U+0120, newline U+010A.
+ */
+static int gpt2_is_direct(uint32_t b) {
+    return (b >= 33u && b <= 126u) || (b >= 161u && b <= 172u)
+        || (b >= 174u && b <= 255u);
+}
+
+static uint32_t gpt2_byte_char(uint32_t byte) {
+    uint32_t b, n = 0;
+    if (gpt2_is_direct(byte)) return byte;
+    for (b = 0; b < byte; ++b) {
+        if (!gpt2_is_direct(b)) n++;
+    }
+    return 256u + n;
+}
+
+/* The inverse: the byte a character stands for, or -1. */
+static int gpt2_char_byte(uint32_t c) {
+    uint32_t b, n = 256u;
+    if (c < 256u) return gpt2_is_direct(c) ? (int)c : -1;
+    for (b = 0; b < 256u; ++b) {
+        if (!gpt2_is_direct(b) && n++ == c) return (int)b;
+    }
+    return -1;
+}
+
+static int is_special(const bpe_state_t *st, uint32_t id) {
+    uint32_t i;
+    for (i = 0; i < st->n_specials; ++i) {
+        if (st->spec_idx[i] == id) return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -492,8 +533,22 @@ static eos_status_t bpe_open_from_model(eos_model_t *model, void **out_state) {
     s = pair_hash_build(st);
     if (s != EOS_OK) goto fail;
 
-    /* Resolve byte tokens. Try "<0xNN>" form first (Llama-3 style). */
-    for (i = 0; i < n_vocab; ++i) {
+    /* Resolve byte tokens. GPT-2 style vocabularies have one character
+     * per byte (at most two UTF-8 bytes long). */
+    {
+        const char *kind = eos_model_meta_str(model, "tokenizer.ggml.model");
+        st->gpt2 = kind != NULL && strcmp(kind, "gpt2") == 0;
+    }
+    for (i = 0; st->gpt2 && i < 256; ++i) {
+        uint32_t c = gpt2_byte_char(i);
+        char     u[2];
+        if (c < 0x80u) { u[0] = (char)c; st->byte_id[i] = find_token(st, u, 1); continue; }
+        u[0] = (char)(0xC0u | (c >> 6));
+        u[1] = (char)(0x80u | (c & 0x3Fu));
+        st->byte_id[i] = find_token(st, u, 2);
+    }
+    /* Otherwise try the "<0xNN>" form first. */
+    for (i = 0; !st->gpt2 && i < n_vocab; ++i) {
         int byte = parse_byte_token(st->vocab[i], st->vocab_len[i]);
         if (byte >= 0) st->byte_id[byte] = i;
     }
@@ -712,6 +767,25 @@ static eos_status_t bpe_decode(void *state, const uint32_t *ids, size_t n_ids,
         if (id >= st->vocab_size) continue;
         src = st->vocab[id];
         len = st->vocab_len[id];
+        if (st->gpt2 && src != NULL && !is_special(st, id)) {
+            uint32_t k = 0;
+            while (k < len) {
+                uint8_t c0 = (uint8_t)src[k];
+                int     b  = (c0 < 0x80u) ? gpt2_char_byte(c0) : -1;
+                uint32_t used = 1;
+                if (c0 >= 0xC2u && c0 <= 0xDFu && k + 1 < len) {
+                    b = gpt2_char_byte(((c0 & 0x1Fu) << 6)
+                                       | ((uint8_t)src[k + 1] & 0x3Fu));
+                    if (b >= 0) used = 2;
+                }
+                /* Not in the table: pass the byte through. */
+                if (b < 0) b = c0;
+                if (out_text != NULL && pos < *io_len) out_text[pos] = (char)b;
+                pos++;
+                k += used;
+            }
+            continue;
+        }
         byte = parse_byte_token(src, len);
         if (byte >= 0) {
             if (out_text != NULL && pos + 1 <= *io_len) out_text[pos] = (char)byte;
