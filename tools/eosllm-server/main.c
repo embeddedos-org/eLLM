@@ -702,7 +702,13 @@ int main(int argc, char **argv) {
     }
 
     if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        fprintf(stderr, "bind %s:%d failed\n", bind_addr, port);
+#if defined(_WIN32) || defined(_WIN64)
+        fprintf(stderr, "bind %s:%d failed: Winsock error %d\n",
+                bind_addr, port, WSAGetLastError());
+#else
+        fprintf(stderr, "bind %s:%d failed: %s\n",
+                bind_addr, port, strerror(errno));
+#endif
         close_socket(listener);
         socket_shutdown();
         return 1;
