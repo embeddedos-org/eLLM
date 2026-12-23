@@ -66,14 +66,18 @@ misses (unaligned loads in AVX2/NEON intrinsics, OOB reads on the
 synthetic Q4_K weight buffer, leaks across the bench's own
 malloc cycle). Bar: zero ASan/UBSan reports.
 
-## CI
+## Comparing a branch with `master`
 
-The `benchmark` job in `.github/workflows/ci.yml` runs `make
-benchmark` on every PR, `cat`s the JSON to the job log, and uploads
-`docs/benchmarks/host.json` as an artifact named
-`bench-${{ github.sha }}` via `actions/upload-artifact@v4`. Reviewers
-can download two artifacts and run `tools/bench_diff.py` locally to
-see per-shape deltas across PRs.
+CI does not run these benchmarks: timings on shared runners vary too much
+for a useful comparison. For a change to a kernel, compare both versions
+on the same idle machine and put the result into the pull request:
+
+```
+git switch master && make benchmark
+cp docs/benchmarks/host.json /tmp/master.json
+git switch - && make benchmark
+python3 tools/bench_diff.py /tmp/master.json docs/benchmarks/host.json
+```
 
 ## Reference numbers (informational, will vary by CPU)
 
