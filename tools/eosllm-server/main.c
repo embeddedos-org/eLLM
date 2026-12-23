@@ -253,6 +253,11 @@ static int json_parse_int(const char *cursor) {
 /* ------------------------------------------------------------------ */
 
 static void render_caps_json(char *out, size_t cap) {
+#if defined(_WIN32) || defined(_WIN64)
+    const unsigned on_win32 = 1u;
+#else
+    const unsigned on_win32 = 0u;
+#endif
     eos_caps_t c;
     if (eos_caps(&c) != EOS_OK) {
         snprintf(out, cap, "{ \"error\": \"eos_caps failed\" }\n");
@@ -284,11 +289,7 @@ static void render_caps_json(char *out, size_t cap) {
         "}\n",
         eos_version_string(), eos_abi_version(), EOSLLM_SERVER_VERSION,
         c.have_posix,
-#if defined(_WIN32) || defined(_WIN64)
-        1u,
-#else
-        0u,
-#endif
+        on_win32,
         c.have_zephyr, c.have_freertos, c.have_baremetal,
         c.have_threads,
         c.have_k_scalar, c.have_k_avx2, c.have_k_avx512, c.have_k_neon,
@@ -473,9 +474,6 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     {
         int i;
         int n_emitted = 0;
-        uint64_t t0 = 0;
-        const eos_os_shim_t *os; /* unused but reminder */
-        (void)os;
         for (i = 0; i < max_tokens; ++i) {
             uint32_t tok;
             char     buf[64];
@@ -505,7 +503,6 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
                 n_emitted++;
             }
         }
-        (void)t0;
         {
             char msg[256];
             snprintf(msg, sizeof(msg),
