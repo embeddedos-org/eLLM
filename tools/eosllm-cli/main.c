@@ -25,8 +25,8 @@
 /* Internal — same convention as tools/eosllm-bench / tools/eosllm-convert. */
 #include "../../src/core/internal.h"
 
-static void usage(void) {
-    fprintf(stderr,
+static void usage(FILE *to) {
+    fprintf(to,
         "Usage: eosllm-cli --model <path.gguf> --prompt \"<text>\" [--n N]\n"
         "                  [--max-tokens N] [--scheduler greedy] [--ctx N]\n"
         "                  [--stream-jsonl]\n"
@@ -321,8 +321,8 @@ int main(int argc, char **argv) {
             show_version = 1;
         else if (!strcmp(argv[i], "--metadata") && i + 1 < argc)  meta_path  = argv[++i];
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
-            { usage(); return 0; }
-        else { usage(); return 2; }
+            { usage(stdout); return 0; }
+        else { usage(stderr); return 2; }
     }
 
     if (smoke) {
@@ -527,7 +527,7 @@ int main(int argc, char **argv) {
         return (s == EOS_OK || e == NULL) ? 1 : 0;
     }
 
-    if (model_path == NULL || prompt == NULL) { usage(); return 2; }
+    if (model_path == NULL || prompt == NULL) { usage(stderr); return 2; }
 
     s = eos_init_defaults();
     if (s != EOS_OK) {
