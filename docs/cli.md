@@ -25,7 +25,7 @@ eosllm-cli --model <path.gguf> --prompt "<text>" \
 | `--model` | (required) | Path to a Llama-class GGUF v3 file. |
 | `--prompt` | (required) | UTF-8 prompt; tokenized via the model's tokenizer. |
 | `--max-tokens` / `--n` | `64` | Upper bound on emitted tokens. Both names accepted. |
-| `--ctx` | `2048` | `eos_session_params_t::max_context`. |
+| `--ctx` | `2048` | Upper bound for prompt and generated tokens together (`eos_session_params_t::max_context`). The context length of the model is used if it is smaller, or if the value is `0`. A run that reaches the limit ends with `out of memory`. |
 | `--scheduler` | `greedy` | Currently only `greedy` is wired up. |
 | `--stream-jsonl` | off | Emit one JSON-Lines record per token to stdout (see schema below). |
 
