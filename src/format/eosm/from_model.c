@@ -31,6 +31,13 @@
 
 #if EOSLLM_HAVE_FORMAT_EOSM
 
+static void put_u32(eosi_eosm_kv_in_t *kv, const char *key, uint32_t value) {
+    kv->key        = key;
+    kv->key_len    = (uint64_t)strlen(key);
+    kv->value_type = EOSI_EOSM_KV_U32;
+    kv->u32        = value;
+}
+
 eos_status_t eosi_eosm_from_model(eos_model_t                *src,
                                   const eosi_eosm_key_spec_t *specs,
                                   size_t                       n_specs,
@@ -58,15 +65,21 @@ eos_status_t eosi_eosm_from_model(eos_model_t                *src,
         return EOS_E_INVALID_ARG;
     *out_buf = NULL; *out_size = 0;
 
-    /* ----- Build kvs[] from specs ----- */
+    if (alignment == 0) alignment = 64u;
+
+    /* ----- Build kvs[] from specs, then the two keys the format
+     * requires to repeat header fields (docs/file_format.md 5.1) ----- */
+    kvs = (eosi_eosm_kv_in_t *)eosi_alloc(
+        (n_specs + 2u) * sizeof(eosi_eosm_kv_in_t), 8);
+    if (kvs == NULL) { rc = EOS_E_OUT_OF_MEMORY; goto cleanup; }
+    memset(kvs, 0, (n_specs + 2u) * sizeof(eosi_eosm_kv_in_t));
+    put_u32(&kvs[n_specs],     "general.eosm.version", EOSI_EOSM_VERSION);
+    put_u32(&kvs[n_specs + 1], "general.alignment",    alignment);
     if (n_specs > 0) {
-        kvs = (eosi_eosm_kv_in_t *)eosi_alloc(
-            n_specs * sizeof(eosi_eosm_kv_in_t), 8);
         arr_scratch = (void **)eosi_alloc(n_specs * sizeof(void *), 8);
-        if (kvs == NULL || arr_scratch == NULL) {
+        if (arr_scratch == NULL) {
             rc = EOS_E_OUT_OF_MEMORY; goto cleanup;
         }
-        memset(kvs, 0, n_specs * sizeof(eosi_eosm_kv_in_t));
         memset(arr_scratch, 0, n_specs * sizeof(void *));
         for (i = 0; i < n_specs; ++i) {
             eosi_eosm_kv_in_t *kv = &kvs[i];
@@ -209,8 +222,8 @@ eos_status_t eosi_eosm_from_model(eos_model_t                *src,
     memset(&in, 0, sizeof(in));
     in.capability_bits = EOSI_EOSM_CAP_HASH_SHA256_TRAILER
                        | extra_capability_bits;
-    in.alignment       = alignment != 0 ? alignment : 64u;
-    in.kvs             = kvs;     in.n_kvs     = n_specs;
+    in.alignment       = alignment;
+    in.kvs             = kvs;     in.n_kvs     = n_specs + 2u;
     in.tensors         = tensors; in.n_tensors = n_tensors;
     in.calib           = NULL;    in.n_calib   = 0;
     in.groups          = &group;  in.n_groups  = 1;
