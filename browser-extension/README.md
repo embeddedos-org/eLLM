@@ -69,7 +69,7 @@ npm run package-firefox    # → eosllm-firefox-X.Y.Z.xpi
 | popup.html     |                                 | (service       |
 +----------------+                                 |  worker)       |
         ^                                          +----------------+
-        |  postMessage('token','done')                       |
+        |  sendMessage: token, done                         |
                                                               |  fetch
                                                               v
                                                   +-------------------+
@@ -87,7 +87,8 @@ closed and reopened mid-generation without losing tokens.
   is `http://127.0.0.1:7777`. No telemetry. No analytics. No phone
   home.
 - Storage: `chrome.storage.local` only; nothing in `sync` storage.
-- Permissions: `["storage"]` and `["http://localhost:7777/*"]` only.
+- Permissions: `storage`, and access to `http://localhost:7777/*` and
+  `http://127.0.0.1:7777/*` only.
   No `tabs`, no `webRequest`, no content-script injection.
 
 ## License
