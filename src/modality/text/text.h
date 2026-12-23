@@ -31,6 +31,7 @@ typedef struct {
     uint32_t n_ff;
     uint32_t max_context;
     float    rope_base;
+    int      rope_halves;  /* Qwen2: x[i] rotates with x[i + head_dim/2] */
     float    rms_eps;
 
     /* Tensor pointers (looked up by name). */
