@@ -229,7 +229,9 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
         this.session = sess;
         this.status.text = "$(loading~spin) eosllm: streaming…";
 
+        // A replaced session can still deliver output it had written.
         sess.on("token", (tok: TokenLine) => {
+            if (this.session !== sess) { return; }
             nTokens++;
             this.postToken(tok.t);
             const dt = (Date.now() - t0) / 1000;
@@ -238,6 +240,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
                 `$(loading~spin) eosllm: ${nTokens} tok (${tps} tok/s)`;
         });
         sess.on("done", (d: DoneLine) => {
+            if (this.session !== sess) { return; }
             this.postDone(d);
             const dt = (Date.now() - t0) / 1000;
             const tps = dt > 0 ? Math.round(nTokens / dt) : 0;
