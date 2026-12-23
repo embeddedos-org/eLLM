@@ -42,7 +42,7 @@ typedef struct eos_quant_vt {
     /*
      * Dequantize n_elements (must be a multiple of elements_per_block)
      * from src into f32 dst. This is the oracle path; every backend's
-     * fused matmul is tested bit-exactly against
+     * fused matmul is tested, within a tolerance, against
      *   matmul_f32(dequantize(W), x).
      */
     eos_status_t (*dequantize)(const void *src, float *dst, size_t n_elements);

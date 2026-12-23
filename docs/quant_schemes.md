@@ -2,8 +2,12 @@
 
 Each scheme is a translation unit under `src/quant/` and registers with
 the engine via `eos_quant_register()`. The scalar reference matmul in
-`src/kernels/scalar/` is the always-correct oracle every accelerated
-backend is tested against bit-exactly.
+`src/kernels/scalar/` is the oracle that every accelerated backend is
+tested against. The comparison allows a small tolerance, because a kernel
+that adds in a different order rounds differently. The values are in
+`tests/unit/test_runner.c`: 1e-5 absolute for the scalar `q8_0` and
+`q1_58` kernels against dequantize + `matmul_f32`, and the ones in the
+table below for AVX2.
 
 ## Implemented (Phase 1)
 
