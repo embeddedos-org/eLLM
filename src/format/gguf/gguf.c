@@ -213,11 +213,9 @@ static eos_status_t gguf_probe(eos_stream_t *stream) {
         return EOS_E_FORMAT;
     }
     memcpy(&magic, buf, 4);
-    if (magic != GGUF_MAGIC) {
-        EOSI_LOG_ERROR("gguf: bad magic (expected \"GGUF\")");
-        return EOS_E_FORMAT;
-    }
-    return EOS_OK;
+    /* Another format's file is not an error here: eos_model_open()
+     * reports it once no reader has accepted the file. */
+    return (magic == GGUF_MAGIC) ? EOS_OK : EOS_E_FORMAT;
 }
 
 /* Read a GGUF string (u64 length + bytes) into a pool-interned cstring. */
