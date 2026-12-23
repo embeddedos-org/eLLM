@@ -40,7 +40,8 @@ function send(): void {
 
 btn.addEventListener("click", send);
 inp.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key === "Enter") { send(); }
+    // Enter also confirms text of an input method.
+    if (e.key === "Enter" && !e.isComposing) { send(); }
 });
 
 opt.addEventListener("click", (e: MouseEvent) => {
