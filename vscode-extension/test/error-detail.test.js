@@ -16,7 +16,7 @@ test("in the chat", (t) => {
     h.send("hi").print(FAILED);
     const page = openPage();
     page.send("hi");
-    page.receive(h.posted[0]);
+    h.posted.forEach((message) => page.receive(message));
     assert.ok(page.elements.log.textContent.endsWith(EXPECTED));
 });
 
