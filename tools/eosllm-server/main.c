@@ -158,6 +158,43 @@ static const char *json_find_key(const char *body, size_t len, const char *key) 
     return NULL;
 }
 
+/* Parse the four hex digits of a \uXXXX escape. Returns the value, or -1. */
+static long json_hex4(const char *s) {
+    long v = 0;
+    int  i;
+    for (i = 0; i < 4; ++i) {
+        char c = s[i];
+        int  d;
+        if      (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return -1;
+        v = v * 16 + d;
+    }
+    return v;
+}
+
+/* Encode a code point as UTF-8; returns the number of bytes (1..4). */
+static size_t utf8_put(unsigned long cp, char out[4]) {
+    if (cp < 0x80ul) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800ul) {
+        out[0] = (char)(0xC0ul | (cp >> 6));
+        out[1] = (char)(0x80ul | (cp & 0x3Ful));
+        return 2;
+    }
+    if (cp < 0x10000ul) {
+        out[0] = (char)(0xE0ul | (cp >> 12));
+        out[1] = (char)(0x80ul | ((cp >> 6) & 0x3Ful));
+        out[2] = (char)(0x80ul | (cp & 0x3Ful));
+        return 3;
+    }
+    out[0] = (char)(0xF0ul | (cp >> 18));
+    out[1] = (char)(0x80ul | ((cp >> 12) & 0x3Ful));
+    out[2] = (char)(0x80ul | ((cp >> 6) & 0x3Ful));
+    out[3] = (char)(0x80ul | (cp & 0x3Ful));
+    return 4;
+}
+
 /* Parse a JSON string starting at *cursor (must point at the leading
  * '"'). Writes up to cap-1 bytes into out, NUL-terminates. Returns
  * the length, or -1 on error. */
@@ -170,6 +207,26 @@ static int json_parse_string(const char *cursor, char *out, size_t cap) {
         if (cursor[i] == '\\' && cursor[i + 1] != '\0') {
             char esc = cursor[i + 1];
             char ch  = esc;
+            if (esc == 'u') {
+                long   cp = json_hex4(cursor + i + 2);
+                char   u8[4];
+                size_t k, nb;
+                /* U+0000 is refused: callers use out as a C string. */
+                if (cp <= 0 || (cp >= 0xDC00 && cp <= 0xDFFF)) return -1;
+                i += 6;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    long lo;
+                    if (cursor[i] != '\\' || cursor[i + 1] != 'u') return -1;
+                    lo = json_hex4(cursor + i + 2);
+                    if (lo < 0xDC00 || lo > 0xDFFF) return -1;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 6;
+                }
+                nb = utf8_put((unsigned long)cp, u8);
+                if (nb > cap - 1 - w) return -1;
+                for (k = 0; k < nb; ++k) out[w++] = u8[k];
+                continue;
+            }
             switch (esc) {
                 case 'n': ch = '\n'; break;
                 case 't': ch = '\t'; break;
@@ -177,7 +234,9 @@ static int json_parse_string(const char *cursor, char *out, size_t cap) {
                 case '"': ch = '"';  break;
                 case '\\': ch = '\\'; break;
                 case '/': ch = '/';  break;
-                default: break; /* leave \uXXXX, \b, \f raw — unused */
+                case 'b': ch = '\b'; break;
+                case 'f': ch = '\f'; break;
+                default: return -1;   /* not a JSON escape */
             }
             out[w++] = ch;
             i += 2;
