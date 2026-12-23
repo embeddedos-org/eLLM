@@ -263,6 +263,7 @@ eos_status_t eos_session_feed(eos_session_t      *session,
  * Advances one decoder step. Writes the next token id into *out_token.
  * If a deadline is set and elapses mid-step, returns EOS_E_DEADLINE
  * without writing *out_token; the host may call again to resume.
+ * Returns EOS_E_INVALID_ARG when no token has been fed yet.
  */
 eos_status_t eos_session_step(eos_session_t *session, uint32_t *out_token);
 
