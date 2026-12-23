@@ -49,7 +49,8 @@ static eos_status_t greedy_step(void *state, uint32_t *out_token) {
     greedy_state_t *gs = (greedy_state_t *)state;
     eos_status_t s;
     uint32_t i, best = 0;
-    float    bestv;
+    float    bestv = 0.0f;
+    int      found = 0;
     if (gs == NULL || out_token == NULL) {
         EOSI_LOG_ERROR("sched/greedy: NULL state or out_token argument");
         return EOS_E_INVALID_ARG;
@@ -63,9 +64,16 @@ static eos_status_t greedy_step(void *state, uint32_t *out_token) {
     s = eosi_text_step(gs->text, gs->last_token, gs->logits);
     if (s != EOS_OK) return s;
 
-    bestv = gs->logits[0];
-    for (i = 1; i < gs->text->n_vocab; ++i) {
-        if (gs->logits[i] > bestv) { bestv = gs->logits[i]; best = i; }
+    /* A NaN compares false with everything, so it must not be the start
+     * value of the search. */
+    for (i = 0; i < gs->text->n_vocab; ++i) {
+        float v = gs->logits[i];
+        if (v != v) continue;
+        if (!found || v > bestv) { bestv = v; best = i; found = 1; }
+    }
+    if (!found) {
+        EOSI_LOG_ERROR("sched/greedy: every logit is NaN (damaged model weights?)");
+        return EOS_E_FORMAT;
     }
     gs->last_token = best;
     *out_token     = best;
