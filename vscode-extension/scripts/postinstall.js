@@ -50,13 +50,19 @@ function detectPlatformAsset() {
     throw new Error(`unsupported platform/arch: ${p}/${a}`);
 }
 
-function httpGet(url, headers) {
+function httpGet(url, headers, redirects = 5) {
     return new Promise((resolve, reject) => {
         const opts = { headers: { "User-Agent": UA, ...headers } };
         https.get(url, opts, (res) => {
-            // Follow one level of redirect (GitHub asset → S3).
-            if (res.statusCode === 301 || res.statusCode === 302) {
-                resolve(httpGet(res.headers.location, headers));
+            // GitHub redirects renamed repositories and assets.
+            if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+                res.resume();
+                if (redirects === 0) {
+                    reject(new Error(`GET ${url}: too many redirects`));
+                    return;
+                }
+                const next = new URL(res.headers.location, url).href;
+                resolve(httpGet(next, headers, redirects - 1));
                 return;
             }
             if ((res.statusCode || 0) >= 400) {
