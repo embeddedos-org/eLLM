@@ -322,7 +322,21 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--metadata") && i + 1 < argc)  meta_path  = argv[++i];
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
             { usage(); return 0; }
-        else { usage(); return 2; }
+        else {
+            static const char *const with_value[] = {
+                "--model", "--prompt", "--n", "--max-tokens", "--ctx",
+                "--scheduler", "--metadata"
+            };
+            size_t k;
+            const char *fmt = "eosllm-cli: unknown option '%s'\n";
+            for (k = 0; k < sizeof(with_value) / sizeof(with_value[0]); ++k) {
+                if (!strcmp(argv[i], with_value[k]))
+                    fmt = "eosllm-cli: option '%s' needs a value\n";
+            }
+            fprintf(stderr, fmt, argv[i]);
+            usage();
+            return 2;
+        }
     }
 
     if (smoke) {
@@ -527,7 +541,15 @@ int main(int argc, char **argv) {
         return (s == EOS_OK || e == NULL) ? 1 : 0;
     }
 
-    if (model_path == NULL || prompt == NULL) { usage(); return 2; }
+    if (model_path == NULL || prompt == NULL) {
+        if (argc > 1) {
+            fprintf(stderr, "eosllm-cli: --model and --prompt are required "
+                            "(missing %s)\n",
+                    model_path == NULL ? "--model" : "--prompt");
+        }
+        usage();
+        return 2;
+    }
 
     s = eos_init_defaults();
     if (s != EOS_OK) {
