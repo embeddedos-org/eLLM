@@ -58,7 +58,15 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: \
 security list-keychains -d user -s "$KEYCHAIN" \
     "$(security list-keychains -d user | tr -d '"' | xargs)"
 
-IDENTITY="Developer ID Application: $APPLE_TEAM_ID"
+# The certificate is named "Developer ID Application: <name> (<team id>)".
+# Sign with its hash, which needs no knowledge of the name.
+IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
+    | awk -v team="($APPLE_TEAM_ID)" \
+        '/"Developer ID Application: / && index($0, team) { print $2; exit }')"
+if [[ -z "$IDENTITY" ]]; then
+    echo "no Developer ID Application certificate for team $APPLE_TEAM_ID in the .p12" >&2
+    exit 1
+fi
 
 # 2. Codesign every binary in the staging dir.
 for f in "$BIN"/*; do
