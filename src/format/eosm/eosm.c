@@ -320,6 +320,25 @@ static eos_status_t pass1_size(cur_t scan, uint64_t n_kvs, uint64_t n_tensors,
 /* Open                                                                */
 /* ------------------------------------------------------------------ */
 
+/* Every capability bit this build can satisfy (docs/file_format.md
+ * section 4). The reader resolves any number of load groups. */
+static uint64_t supported_capabilities(void) {
+    uint64_t bits = EOSI_EOSM_CAP_HASH_SHA256_TRAILER
+                  | EOSI_EOSM_CAP_LOAD_GROUPS_GT_1;
+    eos_caps_t c;
+    if (eos_caps(&c) != EOS_OK) return bits;
+    if (c.have_q_q8_0)      bits |= EOSI_EOSM_CAP_QUANT_Q8_0;
+    if (c.have_q_q4_k)      bits |= EOSI_EOSM_CAP_QUANT_Q4_K;
+    if (c.have_q_q2_k)      bits |= EOSI_EOSM_CAP_QUANT_Q2_K;
+    if (c.have_q_q1_58)     bits |= EOSI_EOSM_CAP_QUANT_Q1_58;
+    if (c.have_q_mixed)     bits |= EOSI_EOSM_CAP_QUANT_MIXED;
+    if (c.have_q_calibrtd)   bits |= EOSI_EOSM_CAP_QUANT_CALIBRATED;
+    if (c.have_m_text)      bits |= EOSI_EOSM_CAP_MODALITY_TEXT;
+    if (c.have_m_vision)    bits |= EOSI_EOSM_CAP_MODALITY_VISION;
+    if (c.have_m_audio)     bits |= EOSI_EOSM_CAP_MODALITY_AUDIO;
+    return bits;
+}
+
 static eos_status_t eosm_open(eos_stream_t *stream, eos_model_t **out_model) {
     eosm_t *e = NULL;
     eos_model_t *m = NULL;
@@ -404,6 +423,10 @@ static eos_status_t eosm_open(eos_stream_t *stream, eos_model_t **out_model) {
     if ((e->capability_bits & EOSI_EOSM_CAP_HASH_SHA256_TRAILER) == 0) {
         EOSI_LOG_ERROR("eosm: CAP_HASH_SHA256_TRAILER must be set in v1");
         eosm_op_close(e); return EOS_E_FORMAT;
+    }
+    if ((e->capability_bits & ~supported_capabilities()) != 0) {
+        EOSI_LOG_ERROR("eosm: the file requires a capability this build does not have");
+        eosm_op_close(e); return EOS_E_UNSUPPORTED;
     }
 
     /* Pass 1 (sizes only). Reuse cursor by copy. */
