@@ -144,10 +144,13 @@ function defaultBinDir(ctx: vscode.ExtensionContext): string {
 function resolveCliPath(ctx: vscode.ExtensionContext): string | null {
     const cfg = vscode.workspace.getConfiguration("eosllm");
     const overrideDir = (cfg.get<string>("binDir") || "").trim();
-    const dir = overrideDir.length > 0 ? overrideDir : defaultBinDir(ctx);
+    // ./bin is where scripts/postinstall.js puts it in a checkout.
+    const dirs = overrideDir.length > 0
+        ? [overrideDir]
+        : [defaultBinDir(ctx), path.join(ctx.extensionPath, "bin")];
     const exe = process.platform === "win32" ? "eosllm-cli.exe" : "eosllm-cli";
-    const full = path.join(dir, exe);
-    return fs.existsSync(full) ? full : null;
+    return dirs.map((dir) => path.join(dir, exe))
+        .find((full) => fs.existsSync(full)) ?? null;
 }
 
 // ---------------------------------------------------------------------
