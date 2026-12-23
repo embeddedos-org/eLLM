@@ -147,6 +147,7 @@ eos_status_t eosi_text_open(eos_model_t *model,
     if (st->n_head == 0 || st->n_kv_head == 0) { s = EOS_E_FORMAT; goto fail; }
     st->head_dim = st->n_embd / st->n_head;
 
+    st->rope_halves = strcmp(arch, "qwen2") == 0;
     if (load_arch_f32(model, arch, "rope.freq_base", &st->rope_base) != EOS_OK)
         st->rope_base = 10000.0f;
     if (load_arch_f32(model, arch, "attention.layer_norm_rms_epsilon",
@@ -261,6 +262,35 @@ void eosi_text_close(eosi_text_t *st) {
     eosi_free(st);
 }
 
+/*
+ * Rotate n vectors of head_dim at the current position. The rope op
+ * rotates neighbours, which is how Llama GGUFs store q and k. Qwen2 pairs
+ * x[i] with x[i + head_dim/2], so its vectors are reordered around the
+ * op. tmp holds head_dim floats.
+ */
+static eos_status_t apply_rope(const eosi_text_t *st, float *x, uint32_t n,
+                               float *tmp) {
+    const uint32_t hd = st->head_dim, half = hd / 2;
+    uint32_t h, i;
+    eos_status_t r;
+    if (!st->rope_halves)
+        return st->ops->rope(x, n, hd, st->pos, st->rope_base);
+    for (h = 0; h < n; ++h) {
+        float *xh = x + (size_t)h * hd;
+        for (i = 0; i < half; ++i) {
+            tmp[2 * i]     = xh[i];
+            tmp[2 * i + 1] = xh[i + half];
+        }
+        r = st->ops->rope(tmp, 1, hd, st->pos, st->rope_base);
+        if (r != EOS_OK) return r;
+        for (i = 0; i < half; ++i) {
+            xh[i]        = tmp[2 * i];
+            xh[i + half] = tmp[2 * i + 1];
+        }
+    }
+    return EOS_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* eosi_text_step                                                      */
 /* ------------------------------------------------------------------ */
@@ -353,8 +383,8 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
         r = matmul_w(st, xn, wv, v, n_kvh * head_dim, n_embd, ff_tmp); if (r) return r;
 
         /* 2c. RoPE on q (per head) and k (per kv-head). */
-        r = st->ops->rope(q, n_head, head_dim, pos, st->rope_base); if (r) return r;
-        r = st->ops->rope(k, n_kvh,  head_dim, pos, st->rope_base); if (r) return r;
+        r = apply_rope(st, q, n_head, attn_out /*scratch*/); if (r) return r;
+        r = apply_rope(st, k, n_kvh,  attn_out /*scratch*/); if (r) return r;
 
         /* 2d. Append k, v to KV cache at position `pos`. */
         memcpy(&st->k_cache[L * kv_stride + (size_t)pos * n_kvh * head_dim],
