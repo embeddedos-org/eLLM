@@ -61,12 +61,14 @@
        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0 ? 0 : -1;
    }
    static void socket_shutdown(void) { WSACleanup(); }
+   static void pause_100ms(void) { Sleep(100); }
 #else
 #  include <sys/socket.h>
 #  include <netinet/in.h>
 #  include <arpa/inet.h>
 #  include <unistd.h>
 #  include <sys/select.h>
+#  include <sys/time.h>
 #  include <signal.h>
 #  define close_socket(s) close(s)
    typedef int SOCKET;
@@ -78,6 +80,10 @@
        return 0;
    }
    static void socket_shutdown(void) {}
+   static void pause_100ms(void) {
+       struct timeval tv = { 0, 100000 };
+       (void)select(0, NULL, NULL, NULL, &tv);
+   }
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -653,6 +659,7 @@ int main(int argc, char **argv) {
     SOCKET listener;
     struct sockaddr_in addr;
     int yes = 1;
+    int accept_failing = 0;
     eos_status_t st;
 
     for (i = 1; i < argc; ++i) {
@@ -722,7 +729,17 @@ int main(int argc, char **argv) {
         struct sockaddr_in cli_addr;
         socklen_t cl = (socklen_t)sizeof(cli_addr);
         SOCKET cli = accept(listener, (struct sockaddr *)&cli_addr, &cl);
-        if (cli == INVALID_SOCKET) continue;
+        if (cli == INVALID_SOCKET) {
+            /* A lasting failure (out of descriptors, say) returns at once
+             * every time: report it once and do not spin. */
+            if (!accept_failing) {
+                fprintf(stderr, "accept failed, retrying every 100 ms\n");
+                accept_failing = 1;
+            }
+            pause_100ms();
+            continue;
+        }
+        accept_failing = 0;
         serve_one(cli);
         shutdown(cli, SHUT_RDWR);
         close_socket(cli);
