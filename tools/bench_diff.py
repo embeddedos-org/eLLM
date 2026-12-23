@@ -12,7 +12,7 @@ Records present in only one side are reported but do not fail the
 diff (so adding a new backend is not a regression).
 
 The output is a table on stdout; the exit code is the actionable
-signal for CI.
+signal for CI: 0 no regression, 1 regression, 2 unusable input.
 """
 from __future__ import annotations
 
@@ -23,13 +23,22 @@ from typing import Any
 
 
 def load(path: str) -> dict[tuple, dict]:
-    with open(path, "r", encoding="utf-8") as f:
-        doc = json.load(f)
+    """Read one bench output; exits 2 when it cannot be used."""
     out: dict[tuple, dict] = {}
-    for r in doc.get("records", []):
-        key = (r["backend"], r["op"], r["m"], r["n"], r["k"])
-        out[key] = r
-    return out
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        for r in doc["records"]:
+            float(r["giga_ops_per_s"])
+            out[(r["backend"], r["op"], r["m"], r["n"], r["k"])] = r
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+    except (ValueError, TypeError, KeyError) as exc:
+        reason = f"not an eosllm-bench output ({type(exc).__name__}: {exc})"
+    else:
+        return out
+    print(f"bench-diff: {path}: {reason}", file=sys.stderr)
+    sys.exit(2)
 
 
 def fmt_row(key: tuple, base: float | None, cand: float | None,
