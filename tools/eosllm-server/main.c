@@ -480,22 +480,22 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
             uint32_t tok;
             char     buf[64];
             size_t   len = sizeof(buf);
-            char     ev[256];
+            char     ev[512];
             st = eos_session_step(ss, &tok);
             if (st != EOS_OK) break;
             st = eos_session_decode(ss, &tok, 1, buf, &len);
             if (st == EOS_OK && len <= sizeof(buf)) {
-                /* Encode token as a small JSON object. We only need to
-                 * escape ", \, and newline for strict JSON. */
-                char enc[128];
+                /* Encode token as a small JSON object. A byte takes at
+                 * most six characters (\u00XX). */
+                char enc[6 * sizeof(buf) + 1];
                 size_t w = 0, k;
-                for (k = 0; k < len && w < sizeof(enc) - 6; ++k) {
+                for (k = 0; k < len; ++k) {
                     unsigned char c = (unsigned char)buf[k];
                     if (c == '"' || c == '\\') { enc[w++] = '\\'; enc[w++] = (char)c; }
                     else if (c == '\n') { enc[w++] = '\\'; enc[w++] = 'n'; }
                     else if (c == '\r') { enc[w++] = '\\'; enc[w++] = 'r'; }
                     else if (c == '\t') { enc[w++] = '\\'; enc[w++] = 't'; }
-                    else if (c < 0x20)  { /* drop other control bytes */ }
+                    else if (c < 0x20)  { w += (size_t)snprintf(enc + w, 7, "\\u%04x", c); }
                     else                { enc[w++] = (char)c; }
                 }
                 enc[w] = '\0';
