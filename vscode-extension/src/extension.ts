@@ -286,7 +286,21 @@ async function runPromptCommand(ctx: vscode.ExtensionContext): Promise<void> {
         out.appendLine("");
         out.appendLine(`[done: ${d.reason}, ${d.n_tokens} tokens]`);
     });
-    sess.start(prompt);
+    await vscode.window.withProgress({
+        location:    vscode.ProgressLocation.Notification,
+        title:       "eosllm: generating…",
+        cancellable: true,
+    }, (_progress, token) => new Promise<void>((resolve) => {
+        token.onCancellationRequested(() => {
+            sess.removeAllListeners();
+            sess.cancel();
+            out.appendLine("");
+            out.appendLine("[done: user]");
+            resolve();
+        });
+        sess.on("done", () => resolve());
+        sess.start(prompt);
+    }));
 }
 
 // ---------------------------------------------------------------------
