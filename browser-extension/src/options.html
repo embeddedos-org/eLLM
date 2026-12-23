@@ -52,9 +52,21 @@ const DEFAULTS = {
     fields.maxTokens.value = v.maxTokens ?? DEFAULTS.maxTokens;
 })();
 
+function isHttpUrl(s) {
+    try {
+        return /^https?:$/.test(new URL(s).protocol);
+    } catch {
+        return false;
+    }
+}
+
 document.getElementById("save").addEventListener("click", async () => {
+    const serverUrl = fields.serverUrl.value.trim() || DEFAULTS.serverUrl;
+    fields.serverUrl.setCustomValidity(isHttpUrl(serverUrl) ? ""
+        : "Enter an address that starts with http:// or https://");
+    if (!fields.serverUrl.reportValidity()) { return; }
     await chrome.storage.local.set({
-        serverUrl: fields.serverUrl.value.trim() || DEFAULTS.serverUrl,
+        serverUrl,
         modelPath: fields.modelPath.value.trim(),
         maxTokens: Number(fields.maxTokens.value) || DEFAULTS.maxTokens,
     });
