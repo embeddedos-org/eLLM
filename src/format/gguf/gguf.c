@@ -13,6 +13,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "eosllm/eosllm.h"
@@ -459,10 +460,21 @@ static eos_status_t gguf_open(eos_stream_t *stream, eos_model_t **out_model) {
     version = cur_u32(&c);
     tensor_count = cur_u64(&c);
     kv_count     = cur_u64(&c);
-    if (c.error || magic != GGUF_MAGIC || version != GGUF_VERSION) {
-        EOSI_LOG_ERROR("gguf_open: bad magic or unsupported version "
-                       "(expected GGUF v3)");
+    if (c.error || magic != GGUF_MAGIC) {
+        EOSI_LOG_ERROR("gguf_open: bad magic or truncated header");
         op_close(g); return EOS_E_FORMAT;
+    }
+    if (version != GGUF_VERSION) {
+        char msg[96];
+        if (version == ((uint32_t)GGUF_VERSION << 24)) {
+            EOSI_LOG_ERROR("gguf: big-endian files are not supported");
+        } else {
+            snprintf(msg, sizeof(msg), "gguf: version %u is not supported "
+                     "(this build reads v%u)", (unsigned)version,
+                     (unsigned)GGUF_VERSION);
+            EOSI_LOG_ERROR(msg);
+        }
+        op_close(g); return EOS_E_VERSION_MISMATCH;
     }
 
     /*
