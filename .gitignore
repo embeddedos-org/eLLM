@@ -19,6 +19,7 @@ vscode-extension/bin/
 vscode-extension/*.vsix
 browser-extension/node_modules/
 browser-extension/dist/
+browser-extension/dist-firefox/
 browser-extension/*.zip
 browser-extension/*.xpi
 
