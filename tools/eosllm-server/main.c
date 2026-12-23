@@ -313,8 +313,9 @@ static void render_caps_json(char *out, size_t cap) {
 /* HTTP response shapers                                               */
 /* ------------------------------------------------------------------ */
 
-static void respond_text(SOCKET s, int status, const char *reason,
-                         const char *content_type, const char *body) {
+/* A HEAD response carries the headers of the GET one and no body. */
+static void respond_get(SOCKET s, int status, const char *reason,
+                        const char *content_type, const char *body, int head) {
     char headers[1024];
     size_t blen = body ? strlen(body) : 0;
     snprintf(headers, sizeof(headers),
@@ -334,7 +335,12 @@ static void respond_text(SOCKET s, int status, const char *reason,
         }
     }
     (void)send_str(s, headers);
-    if (body && blen > 0) (void)send_all(s, body, blen);
+    if (body && blen > 0 && !head) (void)send_all(s, body, blen);
+}
+
+static void respond_text(SOCKET s, int status, const char *reason,
+                         const char *content_type, const char *body) {
+    respond_get(s, status, reason, content_type, body, 0);
 }
 
 static void respond_404(SOCKET s) {
@@ -555,7 +561,7 @@ static void serve_one(SOCKET cli) {
     {
         char method[16];
         char path[512];
-        int  i;
+        int  i, head;
         const char *p = req;
         for (i = 0; i < (int)sizeof(method) - 1 && *p && *p != ' '; ++i) {
             method[i] = *p++;
@@ -569,14 +575,15 @@ static void serve_one(SOCKET cli) {
         path[i] = '\0';
         if (*p != ' ') { respond_400(cli, "no path"); return; }
 
-        if (strcmp(method, "GET") == 0 && strcmp(path, "/healthz") == 0) {
-            respond_text(cli, 200, "OK", "text/plain", "ok\n");
+        head = strcmp(method, "HEAD") == 0;
+        if ((head || strcmp(method, "GET") == 0) && strcmp(path, "/healthz") == 0) {
+            respond_get(cli, 200, "OK", "text/plain", "ok\n", head);
             return;
         }
-        if (strcmp(method, "GET") == 0 && strcmp(path, "/caps") == 0) {
+        if ((head || strcmp(method, "GET") == 0) && strcmp(path, "/caps") == 0) {
             char body[4096];
             render_caps_json(body, sizeof(body));
-            respond_text(cli, 200, "OK", "application/json", body);
+            respond_get(cli, 200, "OK", "application/json", body, head);
             return;
         }
         if (strcmp(method, "OPTIONS") == 0) {
