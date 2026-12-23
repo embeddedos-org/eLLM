@@ -159,6 +159,8 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     private view: vscode.WebviewView | null = null;
     private session: EosllmSession | null = null;
     private status: vscode.StatusBarItem;
+    /** Ends the running generation. */
+    private stop: () => void = () => { /* nothing is running */ };
 
     constructor(private readonly ctx: vscode.ExtensionContext) {
         this.status = vscode.window.createStatusBarItem(
@@ -203,6 +205,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     }
 
     private onMessage(msg: { kind: string; prompt?: string }): void {
+        if (msg.kind === "stop") { this.stop(); return; }
         if (msg.kind !== "send" || typeof msg.prompt !== "string") { return; }
         const cfg      = vscode.workspace.getConfiguration("eosllm");
         const cliPath  = resolveCliPath(this.ctx);
@@ -244,7 +247,19 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
             this.status.text =
                 `$(check) eosllm: ${d.reason}, ${nTokens} tok @ ${tps} tok/s`;
             this.session = null;
+            this.stop = () => { /* nothing is running */ };
+            sess.removeAllListeners("done");
         });
+        this.stop = () => {
+            this.stop = () => { /* nothing is running */ };
+            sess.removeAllListeners("token");
+            sess.cancel();
+            sess.emit("done", {
+                done: true, reason: "user", n_tokens: nTokens, ms: 0,
+                tok_per_s: 0,
+            } as DoneLine);
+        };
+        void this.view?.webview.postMessage({ kind: "started" });
         sess.start(msg.prompt);
     }
 }

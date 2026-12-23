@@ -53,6 +53,7 @@
   <div id="row">
     <input id="prompt" type="text" placeholder="Ask anything…" />
     <button id="send">Send</button>
+    <button id="stop" hidden>Stop</button>
   </div>
 
 <script>
@@ -61,6 +62,7 @@
   const log    = document.getElementById("log");
   const inp    = document.getElementById("prompt");
   const btn    = document.getElementById("send");
+  const stop   = document.getElementById("stop");
 
   // The current assistant span we're appending tokens into. Cleared
   // when a new prompt is sent.
@@ -90,6 +92,9 @@
   }
 
   btn.addEventListener("click", send);
+  stop.addEventListener("click", () => {
+    vscode.postMessage({ kind: "stop" });
+  });
   inp.addEventListener("keydown", (e) => {
     if (e.key === "Enter") send();
   });
@@ -99,7 +104,10 @@
     if (msg.kind === "token" && assistantSpan !== null) {
       assistantSpan.appendChild(document.createTextNode(msg.text || ""));
       log.scrollTop = log.scrollHeight;
+    } else if (msg.kind === "started") {
+      stop.hidden = false;
     } else if (msg.kind === "done") {
+      stop.hidden = true;
       const m = document.createElement("div");
       m.className = "meta";
       m.textContent = "[done: " + msg.reason + ", "
