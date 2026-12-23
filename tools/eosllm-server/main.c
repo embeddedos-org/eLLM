@@ -508,10 +508,15 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
         (void)t0;
         {
             char msg[256];
-            snprintf(msg, sizeof(msg),
-                     "{\"reason\":\"%s\",\"n_tokens\":%d}",
-                     (st == EOS_OK ? "max" : eos_status_str(st)),
-                     n_emitted);
+            if (st == EOS_OK) {
+                snprintf(msg, sizeof(msg),
+                         "{\"reason\":\"max\",\"n_tokens\":%d}", n_emitted);
+            } else {
+                snprintf(msg, sizeof(msg),
+                         "{\"reason\":\"error\",\"n_tokens\":%d,"
+                         "\"detail\":\"step: %s\"}",
+                         n_emitted, eos_status_str(st));
+            }
             (void)sse_event(s, "done", msg);
         }
     }
