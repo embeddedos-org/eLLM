@@ -22,7 +22,15 @@ function send(): void {
     const text = inp.value.trim();
     if (text.length === 0) { return; }
     inp.value = "";
+    showPrompt(text);
 
+    void chrome.runtime.sendMessage({
+        kind: "generate", prompt: text, maxTokens: 256,
+    });
+}
+
+/** Show the prompt and open an empty reply below it. */
+function showPrompt(text: string): void {
     const u = document.createElement("div");
     u.className = "user";
     u.textContent = "› " + text;
@@ -32,10 +40,19 @@ function send(): void {
     const wrap = document.createElement("div");
     wrap.appendChild(assistantSpan);
     append(wrap);
+}
 
-    void chrome.runtime.sendMessage({
-        kind: "generate", prompt: text, maxTokens: 256,
-    });
+function showDone(msg: {
+    reason?: string; n_tokens?: number; detail?: string;
+}): void {
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = "[done: " + (msg.reason ?? "?") + ", "
+        + (msg.n_tokens ?? 0) + " tokens"
+        + (msg.detail !== undefined ? " — " + msg.detail : "")
+        + "]";
+    append(m);
+    assistantSpan = null;
 }
 
 btn.addEventListener("click", send);
@@ -56,13 +73,17 @@ chrome.runtime.onMessage.addListener((msg: {
         assistantSpan.appendChild(document.createTextNode(msg.t ?? ""));
         log.scrollTop = log.scrollHeight;
     } else if (msg.kind === "done") {
-        const m = document.createElement("div");
-        m.className = "meta";
-        m.textContent = "[done: " + (msg.reason ?? "?") + ", "
-            + (msg.n_tokens ?? 0) + " tokens"
-            + (msg.detail !== undefined ? " — " + msg.detail : "")
-            + "]";
-        append(m);
-        assistantSpan = null;
+        showDone(msg);
     }
+});
+
+// Show the last exchange, which may still be running.
+void chrome.runtime.sendMessage({ kind: "state" }).then((last?: {
+    prompt: string; text: string;
+    done?: { reason: string; n_tokens: number; detail?: string };
+} | null) => {
+    if (!last || log.textContent !== "") { return; }
+    showPrompt(last.prompt);
+    assistantSpan!.appendChild(document.createTextNode(last.text));
+    if (last.done !== undefined) { showDone(last.done); }
 });
