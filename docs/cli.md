@@ -60,6 +60,13 @@ record:
 | `t` | string | Tokenizer-decoded UTF-8 text for this token. JSON-escaped: `"` → `\"`, `\` → `\\`, `\n` → `\\n`, `\r` → `\\r`, `\t` → `\\t`. Other control bytes are dropped. |
 | `i` | integer | Raw token id from the model's vocabulary. |
 
+`t` is always valid UTF-8. When a character is spread over several
+tokens, its bytes are held back: those records have `"t":""` and the one
+that completes the character carries it. Bytes that never form a
+character, or are still incomplete at `--max-tokens`, are written as
+U+FFFD. If the model ends the text inside a character, the unfinished
+bytes are left out.
+
 ### Terminator record
 
 ```json
