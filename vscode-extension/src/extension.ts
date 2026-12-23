@@ -297,7 +297,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const provider = new ChatViewProvider(ctx);
     ctx.subscriptions.push(
         vscode.window.registerWebviewViewProvider(
-            ChatViewProvider.viewType, provider),
+            ChatViewProvider.viewType, provider,
+            // The conversation exists only in the page.
+            { webviewOptions: { retainContextWhenHidden: true } }),
         vscode.commands.registerCommand("eosllm.runPrompt", () =>
             runPromptCommand(ctx)),
         vscode.commands.registerCommand("eosllm.openChat", () =>
