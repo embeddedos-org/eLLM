@@ -91,7 +91,8 @@
 
   btn.addEventListener("click", send);
   inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") send();
+    // Enter also confirms text of an input method.
+    if (e.key === "Enter" && !e.isComposing) send();
   });
 
   window.addEventListener("message", (event) => {
