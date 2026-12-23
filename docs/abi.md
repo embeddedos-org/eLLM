@@ -122,6 +122,8 @@ you need them later.
 The buffer is thread-local on gcc/clang/C11; on toolchains without
 TLS support it is a single static buffer (documented on a per-port
 basis).
+
+The slot is written by the internal
 `EOSI_LOG_ERROR(...)` macro, so hosts that don't install a log shim
 via `eos_os_provide` can still surface "what went wrong".
 
