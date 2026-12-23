@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "eosllm/eosllm.h"
@@ -40,9 +41,15 @@ static uint64_t posix_now_ns(void) {
 
 static int posix_file_open(const char *path, void **out_handle) {
     FILE *f;
+    struct stat sb;
     if (path == NULL || out_handle == NULL) return -1;
     f = fopen(path, "rb");
     if (f == NULL) return -1;
+    /* fopen() succeeds on a directory; only reading from it fails. */
+    if (fstat(fileno(f), &sb) == 0 && S_ISDIR(sb.st_mode)) {
+        fclose(f);
+        return -1;
+    }
     *out_handle = f;
     return 0;
 }
