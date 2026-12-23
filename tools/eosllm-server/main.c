@@ -242,7 +242,13 @@ static int json_parse_int(const char *cursor) {
     if (cursor == NULL) return -1;
     /* Reuses the validated-integer helper (#41): "4k" used to parse as
      * 4 via atoi(); now it fails and the caller clamps to the default. */
-    if (parse_nonneg_long(cursor, INT_MAX, &end, &v) != 0) return -1;
+    if (parse_nonneg_long(cursor, LONG_MAX, &end, &v) != 0) {
+        /* All digits but too large for a long: as large as it gets. */
+        if (*cursor < '0' || *cursor > '9') return -1;
+        v   = LONG_MAX;
+        end = (char *)cursor + strspn(cursor, "0123456789");
+    }
+    if (v > INT_MAX) v = INT_MAX;
     while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
     if (*end != ',' && *end != '}' && *end != '\0') return -1;
     return (int)v;
@@ -411,7 +417,8 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     cursor = json_find_key(body, blen, "max_tokens");
     if (cursor != NULL) {
         max_tokens = json_parse_int(cursor);
-        if (max_tokens <= 0 || max_tokens > 8192) max_tokens = 64;
+        if (max_tokens <= 0)   max_tokens = 64;
+        if (max_tokens > 8192) max_tokens = 8192;
     }
 
     /* Parse model path (optional). When absent, run the smoke flow:
