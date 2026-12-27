@@ -9,6 +9,9 @@
 #
 # Raw sockets (python3 stdlib) are used because curl rewrites
 # Content-Length from the body it sends. Exits non-zero on any mismatch.
+# The header is matched by name, case-insensitively, at the start of a
+# header line inside the header block only (#43).
+#
 # Run in CI (ci.yml) and from `make server-smoke`.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -142,6 +145,56 @@ else
   echo "FAIL: max_tokens \"4k\" -> '$got', expected '200 done'"
   fail=1
 fi
+
+# 9-12. The header is found by name at the start of a header line,
+# case-insensitively, and only inside the header block (#43). Each
+# case sends a full raw request and must get the normal 200 stream, or
+# the result in the optional fourth argument.
+expect_raw() {  # expect_raw <label> <request-head-printf-format> <body> [want]
+  local label=$1 head=$2 body=$3 want=${4:-200 done} got
+  got=$( { printf "$head" "${#body}"; printf '%s' "$body"; } | raw_request )
+  if [ "$got" = "$want" ]; then
+    echo "PASS: $label -> $got"
+  else
+    echo "FAIL: $label -> '$got', expected '$want'"
+    fail=1
+  fi
+  if ! alive; then echo "FAIL: server died after $label"; fail=1; fi
+}
+H='POST /generate HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+# 9. Lowercase field name (RFC 9110: field names are case-insensitive).
+expect_raw "lowercase content-length" \
+  "${H}content-length: %s\r\nConnection: close\r\n\r\n" '{"prompt":"hi"}'
+# 10. Uppercase field name.
+expect_raw "uppercase CONTENT-LENGTH" \
+  "${H}CONTENT-LENGTH: %s\r\nConnection: close\r\n\r\n" '{"prompt":"hi"}'
+# 11. The literal "Content-Length:" inside the body is not the header.
+expect_raw "Content-Length: inside body" \
+  "${H}content-length: %s\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"Content-Length: 1"}'
+# 12. The literal inside another header's value is not the header.
+expect_raw "Content-Length: inside another header value" \
+  "${H}X-Note: Content-Length: 1\r\ncontent-length: %s\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}'
+# 13-14. The declared length ends the body, not the bytes that arrive: one
+# byte short cuts the closing brace off, one byte more never arrives.
+expect_raw "declared length shorter than the body" \
+  "${H}content-length: 1\r\nX-Sent: %s\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}' "400 nodone"
+expect_raw "declared length longer than the body" \
+  "${H}content-length: 1%s\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}' "400 nodone"
+# 15-17. A repeated header is accepted only when every value is the same
+# (RFC 9112 section 6.3), whatever the case of its name.
+expect_raw "the same Content-Length twice" \
+  "${H}Content-Length: %s\r\ncontent-length: 15\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}'
+expect_raw "two different Content-Length values" \
+  "${H}Content-Length: %s\r\ncontent-length: 5\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}' "400 nodone"
+expect_raw "a second Content-Length that is malformed" \
+  "${H}Content-Length: %s\r\nX-Between: 1\r\nCONTENT-LENGTH: abc\r\nConnection: close\r\n\r\n" \
+  '{"prompt":"hi"}' "400 nodone"
 
 if [ "$fail" -ne 0 ]; then
   echo "test_content_length: FAILED"
