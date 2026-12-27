@@ -235,20 +235,20 @@ static int parse_content_length(const char *s, size_t *out) {
     return 0;
 }
 
-/* Find a header's value in the header block req[0..header_end) and
- * return a pointer to the text after its colon, or NULL when absent.
+/* Find a header in the lines after the one that `from` points into, up to
+ * stop (the end of the header block), and return a pointer to the text
+ * after its colon, or NULL when absent. Pass the start of the request to
+ * skip the request line, or a returned value to find the next one.
  * Field names are case-insensitive (RFC 9110 §5.1), so "content-length:"
  * matches. Only the start of a header line is compared: a name that
  * appears inside another header's value, or anywhere in the body, is
- * not a match (#43). The request line is skipped. The first matching
- * header wins. name must be lowercase ASCII. */
-static const char *find_header(const char *req, size_t header_end,
+ * not a match (#43). name must be lowercase ASCII. */
+static const char *find_header(const char *from, const char *stop,
                                const char *name) {
     size_t name_len = strlen(name);
-    const char *line = strstr(req, "\r\n");
-    const char *stop = req + header_end;
+    const char *line = strstr(from, "\r\n");
 
-    if (line == NULL) return NULL;
+    if (line == NULL || line >= stop) return NULL;
     line += 2;
     while (line < stop && !(line[0] == '\r' && line[1] == '\n')) {
         const char *eol = strstr(line, "\r\n");
@@ -639,12 +639,22 @@ static void serve_one(SOCKET cli) {
              * used to flow through atoi() into a (size_t) cast, so "-1"
              * became SIZE_MAX and handle_generate() read out of bounds
              * (#41). Malformed -> 400, over the request cap -> 413. */
-            const char *cl = find_header(req, header_end, "content-length");
+            const char *stop = req + header_end;
+            const char *cl = find_header(req, stop, "content-length");
             size_t body_len = 0;
             if (cl != NULL) {
                 int rc = parse_content_length(cl, &body_len);
                 if (rc < 0) { respond_400(cli, "malformed Content-Length"); return; }
                 if (rc > 0) { respond_413(cli); return; }
+                /* Two different lengths: a proxy in front may have used the
+                 * other one, so the body has no safe end (RFC 9112 §6.3). */
+                while ((cl = find_header(cl, stop, "content-length")) != NULL) {
+                    size_t other = 0;
+                    if (parse_content_length(cl, &other) != 0 || other != body_len) {
+                        respond_400(cli, "conflicting Content-Length");
+                        return;
+                    }
+                }
             }
             /* If body wasn't fully received, keep reading. */
             while (total - header_end < body_len) {
