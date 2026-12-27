@@ -253,14 +253,45 @@ static void jsonl_error_done(const char *call, eos_status_t s) {
     fflush(stdout);
 }
 
+/* Length of the valid multi-byte UTF-8 sequence at s (2 to 4), or 0 when
+ * there is none: a stray or missing continuation byte, an overlong form, a
+ * surrogate, or a value past U+10FFFF (RFC 3629). s is NUL-terminated, and
+ * a NUL is never a continuation byte, so nothing past it is read. */
+static size_t utf8_sequence_len(const unsigned char *s) {
+    size_t n, i;
+    unsigned lo = 0x80, hi = 0xBF;   /* range of the second byte */
+    if      (s[0] >= 0xC2 && s[0] <= 0xDF) n = 2;
+    else if (s[0] >= 0xE0 && s[0] <= 0xEF) n = 3;
+    else if (s[0] >= 0xF0 && s[0] <= 0xF4) n = 4;
+    else return 0;
+    if      (s[0] == 0xE0) lo = 0xA0;
+    else if (s[0] == 0xED) hi = 0x9F;
+    else if (s[0] == 0xF0) lo = 0x90;
+    else if (s[0] == 0xF4) hi = 0x8F;
+    if (s[1] < lo || s[1] > hi) return 0;
+    for (i = 2; i < n; ++i) {
+        if (s[i] < 0x80 || s[i] > 0xBF) return 0;
+    }
+    return n;
+}
+
 /* Write s to out as a quoted JSON string. " and \ are backslash-escaped,
  * \n \r \t use their short escapes and other control bytes are written as
- * \u00XX, so any byte string (a file path, a metadata value read from the
- * model file) prints as valid JSON. Bytes >= 0x80 are passed through. */
+ * \u00XX. UTF-8 text is passed through, and each byte that is not part of
+ * a valid UTF-8 sequence becomes \ufffd, since JSON must be UTF-8. So any
+ * string (a file path, a metadata value read from the model file) prints
+ * as valid JSON. It ends at the first NUL, as eos_model_meta_str() does. */
 static void print_json_string(FILE *out, const char *s) {
     fputc('"', out);
     for (; *s != '\0'; ++s) {
         unsigned char c = (unsigned char)*s;
+        if (c >= 0x80) {
+            size_t n = utf8_sequence_len((const unsigned char *)s);
+            if (n == 0) { fputs("\\ufffd", out); continue; }
+            fwrite(s, 1, n, out);
+            s += n - 1;
+            continue;
+        }
         if      (c == '"' || c == '\\') { fputc('\\', out); fputc((int)c, out); }
         else if (c == '\n')  fputs("\\n", out);
         else if (c == '\r')  fputs("\\r", out);

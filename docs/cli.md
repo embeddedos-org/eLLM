@@ -39,7 +39,7 @@ eosllm-cli --model <path.gguf> --prompt "<text>" \
 | `--smoke-empty-stream` | Negative path: 0-byte stream rejected at first read. |
 | `--last-error` | Calls `eos_model_open` on a non-existent path; prints both `eos_status_str` and `eos_last_error`. |
 | `--caps` | Compile-time + runtime capability JSON. |
-| `--metadata <path>` | Dump every well-known metadata key from a GGUF as JSON. |
+| `--metadata <path>` | Dump every well-known metadata key from a GGUF as JSON. A byte that is not valid UTF-8 is printed as `\ufffd`, and a string that holds a NUL ends there. |
 | `--version` / `-V` | `eosllm <version> abi=<n>`. |
 
 ## JSONL streaming protocol

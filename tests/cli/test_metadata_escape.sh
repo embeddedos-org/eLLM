@@ -10,7 +10,9 @@
 # Writes a tiny GGUF whose general.name holds a quote, a backslash, a
 # newline, a raw 0x01 byte and non-ASCII text, stores it under a directory
 # whose name holds a backslash and a quote, runs --metadata and checks the
-# output parses and both values round-trip exactly.
+# output parses and both values round-trip exactly. general.architecture
+# holds bytes that are not UTF-8: each must come out as U+FFFD, with the
+# valid text around it unchanged.
 # Exits non-zero on any mismatch.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -30,13 +32,17 @@ U32, STRING = 4, 8
 GGML_F32 = 0
 ALIGN = 32
 NAME = 'evil"},"x":"y \\ line\nbreak \x01 caf\u00e9'
+# Latin-1 e-acute, overlong '/', a surrogate, past U+10FFFF, valid 2-, 3-
+# and 4-byte text, and a sequence cut off by the end of the string.
+ARCH = (b'a\xe9b \xc0\xaf \xed\xa0\x80 \xf4\x90\x80\x80 '
+        + '\u00e9\u20ac\U0001f600'.encode() + b' \xe2\x82')
 
 def lstr(s):
-    b = s.encode()
+    b = s if isinstance(s, bytes) else s.encode()
     return struct.pack('<Q', len(b)) + b
 
 kvs = [
-    ('general.architecture', STRING, 'llama'),
+    ('general.architecture', STRING, ARCH),
     ('general.name', STRING, NAME),
     ('general.alignment', U32, ALIGN),
 ]
@@ -65,10 +71,10 @@ OUT="$TMPDIR_/meta.json"
 
 python3 - "$OUT" "$MODEL" << 'PY'
 import json, sys
-raw = open(sys.argv[1], 'rb').read().decode('utf-8')
+raw = open(sys.argv[1], 'rb').read()
 try:
-    doc = json.loads(raw)
-except ValueError as e:
+    doc = json.loads(raw.decode('utf-8'))
+except ValueError as e:  # not UTF-8, or not JSON
     print(f"FAIL: --metadata output is not valid JSON ({e}):\n{raw}")
     sys.exit(1)
 want_name = 'evil"},"x":"y \\ line\nbreak \x01 caf\u00e9'
@@ -80,7 +86,9 @@ if meta.get("general.name") != want_name:
     print(f"FAIL: general.name {meta.get('general.name')!r} != {want_name!r}"); fail = 1
 if "x" in meta or "x" in doc:
     print("FAIL: metadata value injected a key"); fail = 1
-if meta.get("general.architecture") != "llama":
+bad = '\ufffd'
+want_arch = f'a{bad}b {bad * 2} {bad * 3} {bad * 4} \u00e9\u20ac\U0001f600 {bad * 2}'
+if meta.get("general.architecture") != want_arch:
     print(f"FAIL: general.architecture {meta.get('general.architecture')!r}"); fail = 1
 if fail:
     sys.exit(1)
