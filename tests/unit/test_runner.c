@@ -1856,49 +1856,78 @@ static void test_gguf_synthetic_roundtrip(void) {
 
 /* eos_model_open() must close the file it opened, on success as well as
  * on failure. It used to leave the stream open after a successful open,
- * leaking one file handle per model. The OS shim's file_open/file_close
- * are wrapped with counters for the duration of the test. */
-static eos_os_shim_t g_shim_saved;
-static int g_files_opened, g_files_closed;
+ * leaking one file handle per model. The OS shim's file calls are replaced
+ * for the duration of the test: every open hands out a handle of its own on
+ * the synthetic GGUF in memory, so no file is written, and each handle
+ * records how often it was closed and whether it was read after that. */
+#define MH_OPENS 8
+static struct { mem_stream_t ms; int closed; } g_mh[MH_OPENS];
+static int g_mh_opened, g_mh_unknown, g_mh_late;
 
-static int counting_file_open(const char *path, void **out) {
-    int rc = g_shim_saved.file_open(path, out);
-    if (rc == 0 && *out != NULL) g_files_opened++;
-    return rc;
+static int mh_index(void *h) {
+    int i;
+    for (i = 0; i < g_mh_opened; ++i) if (h == (void *)&g_mh[i]) return i;
+    g_mh_unknown++;
+    return -1;
 }
-static void counting_file_close(void *h) {
-    g_files_closed++;
-    g_shim_saved.file_close(h);
+static int mh_live(void *h) {   /* index of an open handle, or -1 */
+    int i = mh_index(h);
+    if (i >= 0 && g_mh[i].closed) { g_mh_late++; return -1; }
+    return i;
+}
+static int mh_open(const char *path, void **out) {
+    (void)path;
+    if (g_mh_opened >= MH_OPENS) return -1;
+    memset(&g_mh[g_mh_opened], 0, sizeof(g_mh[0]));
+    g_mh[g_mh_opened].ms.data = gg_buf;
+    g_mh[g_mh_opened].ms.len = gg_pos;
+    *out = &g_mh[g_mh_opened++];
+    return 0;
+}
+static int64_t mh_read(void *h, void *buf, size_t len) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_read(&g_mh[i].ms, buf, len);
+}
+static int mh_seek(void *h, int64_t off) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_seek(&g_mh[i].ms, off);
+}
+static int64_t mh_size(void *h) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_size(&g_mh[i].ms);
+}
+static void mh_close(void *h) {
+    int i = mh_index(h);
+    if (i >= 0) g_mh[i].closed++;
 }
 
 static void test_model_open_closes_file(void) {
-    static const char path[] = "eosllm_test_model_handles.gguf";
     eosi_registry_t *r = eosi_registry();
-    FILE *f;
-    int i, all_ok = 1;
+    eos_os_shim_t saved = r->os;
+    int saved_provided = r->os_provided;
+    int i, all_ok = 1, once = 1;
 
     gg_build_minimal();
-    f = fopen(path, "wb");
-    CHECK(f != NULL, "model-handles: temp GGUF created");
-    if (f == NULL) return;
-    CHECK(fwrite(gg_buf, 1, gg_pos, f) == gg_pos, "model-handles: temp GGUF written");
-    fclose(f);
-
-    g_shim_saved = r->os;
-    r->os.file_open  = counting_file_open;
-    r->os.file_close = counting_file_close;
-    g_files_opened = g_files_closed = 0;
-    for (i = 0; i < 8; ++i) {
+    r->os.file_open  = mh_open;
+    r->os.file_read  = mh_read;
+    r->os.file_seek  = mh_seek;
+    r->os.file_size  = mh_size;
+    r->os.file_close = mh_close;
+    r->os_provided   = 1;
+    g_mh_opened = g_mh_unknown = g_mh_late = 0;
+    for (i = 0; i < MH_OPENS; ++i) {
         eos_model_t *m = NULL;
-        if (eos_model_open(path, &m) != EOS_OK || m == NULL) all_ok = 0;
+        if (eos_model_open("in-memory.gguf", &m) != EOS_OK || m == NULL) all_ok = 0;
         eos_model_close(m);
     }
-    r->os = g_shim_saved;
-    remove(path);
+    r->os = saved;
+    r->os_provided = saved_provided;
 
-    CHECK(all_ok, "model-handles: 8 opens of a valid model succeed");
-    CHECK(g_files_opened == 8 && g_files_closed == 8,
-          "model-handles: every successful eos_model_open closes its file");
+    CHECK(all_ok && g_mh_opened == MH_OPENS, "model-handles: 8 opens of a valid model succeed");
+    for (i = 0; i < g_mh_opened; ++i) if (g_mh[i].closed != 1) once = 0;
+    CHECK(once, "model-handles: every opened handle is closed exactly once");
+    CHECK(g_mh_unknown == 0, "model-handles: no other handle is used or closed");
+    CHECK(g_mh_late == 0, "model-handles: no handle is read after it is closed");
 }
 
 /* ------------------------------------------------------------------ */
