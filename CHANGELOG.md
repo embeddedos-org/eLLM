@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Scalar matmul against q1_58 (BitNet-style ternary) weights, `eosi_scalar_matmul_q1_58()`, wired into the scalar backend's `matmul_q` dispatcher. Each weight is {-1, 0, +1} times a shared f16 block scale, five trits packed per byte, 160 elements in 36 bytes; K must be a whole number of blocks. The AVX2 and NEON `matmul_q` dispatchers fall back to this kernel for q1_58, as they already do for q8_0, and `matmul_w` in the text modality routes q1_58 through `matmul_q`. There is no SIMD q1_58 kernel yet and the .eosm and GGUF readers still reject q1_58 tensors, so this is not reachable from a model file; the scalar kernel is the oracle the Phase-2 SIMD follow-up is tested against.
+
 ### Fixed
 
 - `eosllm-server` sends a valid JSON `done` event when a session fails to open, with the engine's error text escaped. The event used to end in `...(<error>")"}`, so clients could not parse it and the browser extension reported a normal finish instead of the error.
+- `eos_caps()` reports `eosm_max_version` 1 when the `.eosm` v1 reader, writer and converter are compiled in, and 0 when the format is excluded from the build. It was hardcoded to 0 from Phase 0, so `eosllm-cli --caps` advertised no on-disk `.eosm` support even though the v1 write path ships and is covered by the round-trip tests. The server's `GET /caps` now reports the same value, which it never exposed at all.
 - `eosllm-cli` refuses a `--n`, `--max-tokens` or `--ctx` value that is not a whole number >= 0 and exits 2, as `docs/cli.md` documents for bad arguments. The values went through `atoi()`, so `--n abc` and `--n -1` produced no tokens and exited 0, `--n 1e3` produced one token, and `--ctx 1k` ran with a 1-token context and failed after the first token.
 - `eosi_f32_to_f16()` rounds a value exactly halfway between two binary16 values to the even one (IEEE 754 round-to-nearest-even). It rounded every tie up, so 1 + 2^-11 became 1 + 2^-10 instead of 1.0, and 2^-25 became the smallest subnormal instead of 0. Checked against the hardware conversion for every non-NaN float: 31,744 ties differed before, none now. It is used for the q8_0 and q1_58 block scales when quantizing.
 - `eosllm-cli --stream-jsonl` ends a run that fails before its first token with one terminator record carrying every documented key (`n_tokens`, `ms`, `tok_per_s`) and a `detail` naming the failing call. A failed library init, model open or session open used to print nothing on stdout, and a failed prompt feed printed a terminator without `n_tokens`, `ms` and `tok_per_s`.
