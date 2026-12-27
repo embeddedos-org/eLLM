@@ -1778,12 +1778,11 @@ static void gg_lstr(const char *s) {
     gg_append(s, (size_t)l);
 }
 
-static void test_gguf_synthetic_roundtrip(void) {
-    static const float weights[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
-    const eos_format_vt_t *vt;
-    eos_model_t *m = NULL;
-    eos_status_t s;
+static const float gg_weights[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
 
+/* Fill gg_buf with the minimal valid GGUF described above. */
+static void gg_build_minimal(void) {
+    const float *weights = gg_weights;
     gg_pos = 0;
     /* Header */
     gg_u32(GGUF_MAGIC_LE);
@@ -1810,8 +1809,16 @@ static void test_gguf_synthetic_roundtrip(void) {
         gg_append(&z, 1);
     }
     /* Tensor data */
-    gg_append(weights, sizeof(weights));
+    gg_append(weights, sizeof(gg_weights));
+}
 
+static void test_gguf_synthetic_roundtrip(void) {
+    const float *weights = gg_weights;
+    const eos_format_vt_t *vt;
+    eos_model_t *m = NULL;
+    eos_status_t s;
+
+    gg_build_minimal();
     CHECK(gg_pos <= sizeof(gg_buf), "synthetic GGUF fits in buffer");
 
     /* Open via the registered format vt + an in-memory stream. */
@@ -1838,13 +1845,89 @@ static void test_gguf_synthetic_roundtrip(void) {
         if (t != NULL) {
             CHECK(t->dtype == EOS_DT_F32 && t->rank == 1 && t->dims[0] == 4,
                   "synthetic GGUF: tensor shape + dtype roundtrip");
-            CHECK(t->data_bytes == sizeof(weights),
+            CHECK(t->data_bytes == sizeof(gg_weights),
                   "synthetic GGUF: tensor data_bytes correct");
-            CHECK(memcmp(t->data, weights, sizeof(weights)) == 0,
+            CHECK(memcmp(t->data, weights, sizeof(gg_weights)) == 0,
                   "synthetic GGUF: tensor body bytes roundtrip");
         }
     }
     eos_model_close(m);
+}
+
+/* eos_model_open() must close the file it opened, on success as well as
+ * on failure. It used to leave the stream open after a successful open,
+ * leaking one file handle per model. The OS shim's file calls are replaced
+ * for the duration of the test: every open hands out a handle of its own on
+ * the synthetic GGUF in memory, so no file is written, and each handle
+ * records how often it was closed and whether it was read after that. */
+#define MH_OPENS 8
+static struct { mem_stream_t ms; int closed; } g_mh[MH_OPENS];
+static int g_mh_opened, g_mh_unknown, g_mh_late;
+
+static int mh_index(void *h) {
+    int i;
+    for (i = 0; i < g_mh_opened; ++i) if (h == (void *)&g_mh[i]) return i;
+    g_mh_unknown++;
+    return -1;
+}
+static int mh_live(void *h) {   /* index of an open handle, or -1 */
+    int i = mh_index(h);
+    if (i >= 0 && g_mh[i].closed) { g_mh_late++; return -1; }
+    return i;
+}
+static int mh_open(const char *path, void **out) {
+    (void)path;
+    if (g_mh_opened >= MH_OPENS) return -1;
+    memset(&g_mh[g_mh_opened], 0, sizeof(g_mh[0]));
+    g_mh[g_mh_opened].ms.data = gg_buf;
+    g_mh[g_mh_opened].ms.len = gg_pos;
+    *out = &g_mh[g_mh_opened++];
+    return 0;
+}
+static int64_t mh_read(void *h, void *buf, size_t len) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_read(&g_mh[i].ms, buf, len);
+}
+static int mh_seek(void *h, int64_t off) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_seek(&g_mh[i].ms, off);
+}
+static int64_t mh_size(void *h) {
+    int i = mh_live(h);
+    return i < 0 ? -1 : mem_size(&g_mh[i].ms);
+}
+static void mh_close(void *h) {
+    int i = mh_index(h);
+    if (i >= 0) g_mh[i].closed++;
+}
+
+static void test_model_open_closes_file(void) {
+    eosi_registry_t *r = eosi_registry();
+    eos_os_shim_t saved = r->os;
+    int saved_provided = r->os_provided;
+    int i, all_ok = 1, once = 1;
+
+    gg_build_minimal();
+    r->os.file_open  = mh_open;
+    r->os.file_read  = mh_read;
+    r->os.file_seek  = mh_seek;
+    r->os.file_size  = mh_size;
+    r->os.file_close = mh_close;
+    r->os_provided   = 1;
+    g_mh_opened = g_mh_unknown = g_mh_late = 0;
+    for (i = 0; i < MH_OPENS; ++i) {
+        eos_model_t *m = NULL;
+        if (eos_model_open("in-memory.gguf", &m) != EOS_OK || m == NULL) all_ok = 0;
+        eos_model_close(m);
+    }
+    r->os = saved;
+    r->os_provided = saved_provided;
+
+    CHECK(all_ok && g_mh_opened == MH_OPENS, "model-handles: 8 opens of a valid model succeed");
+    for (i = 0; i < g_mh_opened; ++i) if (g_mh[i].closed != 1) once = 0;
+    CHECK(once, "model-handles: every opened handle is closed exactly once");
+    CHECK(g_mh_unknown == 0, "model-handles: no other handle is used or closed");
+    CHECK(g_mh_late == 0, "model-handles: no handle is read after it is closed");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1952,6 +2035,7 @@ int main(void) {
     test_eos_free();
     test_backend_available();
     test_gguf_synthetic_roundtrip();
+    test_model_open_closes_file();
     test_jsonl_protocol_shape();
 #if EOSLLM_HAVE_KERNEL_AVX2
     test_avx2_q4_k_parity();
