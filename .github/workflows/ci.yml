@@ -83,6 +83,12 @@ jobs:
         if: matrix.os != 'windows-2022'
         run: make server && bash tests/server/test_content_length.sh
 
+      # A failed session open used to send a done event that was not
+      # valid JSON, so clients reported a normal finish instead.
+      - name: Server error events are valid JSON
+        if: matrix.os != 'windows-2022'
+        run: make server && bash tests/server/test_error_event_json.sh
+
       - name: Install Python test dependencies
         # The Python tests are stdlib-only wrappers around the C core;
         # only the test runners themselves need installing.
