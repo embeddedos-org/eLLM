@@ -48,7 +48,7 @@ Token-streaming generation. Request body is a JSON object:
 | Key | Required | Default | Notes |
 |---|---|---|---|
 | `prompt` | yes | — | UTF-8 string. Tokenized via the model's tokenizer. |
-| `max_tokens` | no | 64 | Upper bound on emitted tokens. Capped at 8192. |
+| `max_tokens` | no | 64 | Upper bound on emitted tokens. Capped at 8192. A value that is not a whole number >= 1 means the default. |
 | `model` | no | — | Path on the daemon's filesystem to the model file. When omitted the daemon runs the smoke flow (NULL model — useful for protocol smoke tests without a real `.gguf` at hand). |
 
 Response is `text/event-stream` (SSE). Each token is delivered as:
