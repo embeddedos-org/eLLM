@@ -15,6 +15,8 @@ which talks to it on `localhost:7777`.
 
 ## Routes
 
+`HEAD` works on both `GET` routes and returns their headers only.
+
 ### `GET /healthz`
 
 Liveness probe. Always returns `200 OK` with body `ok\n`. Used by

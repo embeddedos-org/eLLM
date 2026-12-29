@@ -4,6 +4,7 @@
 
 ### Added
 
+- `eosllm-server` answers `HEAD` on `/healthz` and `/caps` with the headers of the GET response. It used to be a 405, which made health checkers that use HEAD report the daemon as down. Test: `tests/functional/test_server_head.py`.
 - Scalar matmul against q1_58 (BitNet-style ternary) weights, `eosi_scalar_matmul_q1_58()`, wired into the scalar backend's `matmul_q` dispatcher. Each weight is {-1, 0, +1} times a shared f16 block scale, five trits packed per byte, 160 elements in 36 bytes; K must be a whole number of blocks. The AVX2 and NEON `matmul_q` dispatchers fall back to this kernel for q1_58, as they already do for q8_0, and `matmul_w` in the text modality routes q1_58 through `matmul_q`. There is no SIMD q1_58 kernel yet and the .eosm and GGUF readers still reject q1_58 tensors, so this is not reachable from a model file; the scalar kernel is the oracle the Phase-2 SIMD follow-up is tested against.
 
 ### Fixed
