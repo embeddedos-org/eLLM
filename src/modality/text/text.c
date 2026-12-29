@@ -99,6 +99,20 @@ static eos_status_t matmul_w(const eosi_text_t *st,
     }
 }
 
+/* A bias is optional; when present it must be f32 with n elements. */
+static int bias_ok(const eos_tensor_t *b, uint32_t n) {
+    return b == NULL || (eos_tensor_dtype(b) == EOS_DT_F32
+                         && b->rank == 1 && b->dims[0] == n);
+}
+
+static void add_bias(float *y, const eos_tensor_t *b, uint32_t n) {
+    const float *src;
+    uint32_t i;
+    if (b == NULL) return;
+    src = (const float *)eosi_tensor_data(b);
+    for (i = 0; i < n; ++i) y[i] += src[i];
+}
+
 /* ------------------------------------------------------------------ */
 /* eosi_text_open                                                      */
 /* ------------------------------------------------------------------ */
@@ -179,6 +193,9 @@ eos_status_t eosi_text_open(eos_model_t *model,
     ALLOC_LAYER_PTRS(layer_attn_k);
     ALLOC_LAYER_PTRS(layer_attn_v);
     ALLOC_LAYER_PTRS(layer_attn_o);
+    ALLOC_LAYER_PTRS(layer_attn_qb);
+    ALLOC_LAYER_PTRS(layer_attn_kb);
+    ALLOC_LAYER_PTRS(layer_attn_vb);
     ALLOC_LAYER_PTRS(layer_ffn_norm);
     ALLOC_LAYER_PTRS(layer_ffn_gate);
     ALLOC_LAYER_PTRS(layer_ffn_up);
@@ -198,6 +215,16 @@ eos_status_t eosi_text_open(eos_model_t *model,
         if (!st->layer_attn_norm[i] || !st->layer_attn_q[i] || !st->layer_attn_k[i]
             || !st->layer_attn_v[i] || !st->layer_attn_o[i] || !st->layer_ffn_norm[i]
             || !st->layer_ffn_gate[i] || !st->layer_ffn_up[i] || !st->layer_ffn_down[i]) {
+            s = EOS_E_FORMAT; goto fail;
+        }
+        /* Optional biases (Qwen2, Llama with attention_bias). */
+        st->layer_attn_qb[i] = find_layer(model, i, "attn_q.bias");
+        st->layer_attn_kb[i] = find_layer(model, i, "attn_k.bias");
+        st->layer_attn_vb[i] = find_layer(model, i, "attn_v.bias");
+        if (!bias_ok(st->layer_attn_qb[i], st->n_embd)
+            || !bias_ok(st->layer_attn_kb[i], st->n_kv_head * st->head_dim)
+            || !bias_ok(st->layer_attn_vb[i], st->n_kv_head * st->head_dim)) {
+            EOSI_LOG_ERROR("text: attention bias is not f32 or has the wrong size");
             s = EOS_E_FORMAT; goto fail;
         }
         /* Track the largest weight so we can size F16-dequant scratch. */
@@ -251,6 +278,9 @@ void eosi_text_close(eosi_text_t *st) {
     eosi_free(st->layer_attn_k);
     eosi_free(st->layer_attn_v);
     eosi_free(st->layer_attn_o);
+    eosi_free(st->layer_attn_qb);
+    eosi_free(st->layer_attn_kb);
+    eosi_free(st->layer_attn_vb);
     eosi_free(st->layer_ffn_norm);
     eosi_free(st->layer_ffn_gate);
     eosi_free(st->layer_ffn_up);
@@ -351,6 +381,10 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
         r = matmul_w(st, xn, wq, q, n_embd,           n_embd, ff_tmp); if (r) return r;
         r = matmul_w(st, xn, wk, k, n_kvh * head_dim, n_embd, ff_tmp); if (r) return r;
         r = matmul_w(st, xn, wv, v, n_kvh * head_dim, n_embd, ff_tmp); if (r) return r;
+
+        add_bias(q, st->layer_attn_qb[L], n_embd);
+        add_bias(k, st->layer_attn_kb[L], n_kvh * head_dim);
+        add_bias(v, st->layer_attn_vb[L], n_kvh * head_dim);
 
         /* 2c. RoPE on q (per head) and k (per kv-head). */
         r = st->ops->rope(q, n_head, head_dim, pos, st->rope_base); if (r) return r;

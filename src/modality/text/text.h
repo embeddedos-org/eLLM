@@ -42,6 +42,9 @@ typedef struct {
     const eos_tensor_t **layer_attn_k;
     const eos_tensor_t **layer_attn_v;
     const eos_tensor_t **layer_attn_o;
+    const eos_tensor_t **layer_attn_qb;     /* biases; entries may be NULL */
+    const eos_tensor_t **layer_attn_kb;
+    const eos_tensor_t **layer_attn_vb;
     const eos_tensor_t **layer_ffn_norm;
     const eos_tensor_t **layer_ffn_gate;
     const eos_tensor_t **layer_ffn_up;
