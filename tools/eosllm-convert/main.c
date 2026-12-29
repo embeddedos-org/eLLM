@@ -185,14 +185,29 @@ int main(int argc, char **argv) {
     if (argc < 2) { usage(stderr); return 1; }
     if (strcmp(argv[1], "from-gguf") == 0) {
         const char *in = NULL, *out = NULL;
-        int i;
+        int i, options = 1;
         for (i = 2; i < argc; ++i) {
-            if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out = argv[++i]; }
+            if (options && strcmp(argv[i], "--") == 0) { options = 0; }
+            else if (options && strcmp(argv[i], "-o") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "-o needs a value\n");
+                    usage(stderr); return 1;
+                }
+                out = argv[++i];
+            }
+            else if (options && argv[i][0] == '-' && argv[i][1] != '\0') {
+                fprintf(stderr, "unknown option: %s\n", argv[i]);
+                usage(stderr); return 1;
+            }
             else if (in == NULL) { in = argv[i]; }
             else { fprintf(stderr, "unexpected positional arg: %s\n", argv[i]);
                    usage(stderr); return 1; }
         }
-        if (in == NULL || out == NULL) { usage(stderr); return 1; }
+        if (in == NULL || out == NULL) {
+            fprintf(stderr, "missing %s\n",
+                    in == NULL ? "<input.gguf>" : "-o <output.eosm>");
+            usage(stderr); return 1;
+        }
         return do_from_gguf(in, out);
     }
     if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
