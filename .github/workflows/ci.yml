@@ -115,3 +115,21 @@ jobs:
           files: coverage.xml
           flags: eosllm-py${{ matrix.python-version }}
 
+  # ── Smoke, source rules, determinism ──────────────────────────────────────
+  checks:
+    name: Checks (smoke, source rules, determinism)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make lib tools
+      - name: CLI smoke variants
+        run: make smoke-all
+      - name: Server smoke
+        run: make server-smoke
+      - name: Error messages are unique
+        run: make check-errors
+      - name: src/ includes nothing from tests/, tools/ or build/
+        run: make check-includes
+      - name: Unit suite output is the same in three runs
+        run: make determinism
