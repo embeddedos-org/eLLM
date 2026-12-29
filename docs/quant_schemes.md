@@ -24,7 +24,7 @@ both bit-compared against the scalar reference oracle on every PR:
 
 The int8 path delivers **+37%–+90%** throughput vs the f32-dequant
 path on production shapes (n≥8, k up to 4096) on Threadripper-class
-x86; `make bench-diff` re-evaluates this on every PR.
+x86. Use `make bench-diff` to check it on your machine.
 
 ## Implemented (Phase 2)
 
