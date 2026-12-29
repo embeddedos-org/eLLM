@@ -108,7 +108,10 @@ async function streamGenerate(
     }
 
     if (!res.ok || !res.body) {
-        broadcastDone("error", 0, `http ${res.status}`);
+        const text = (await res.text().catch(() => ""))
+            .replace(/\s+/g, " ").trim().slice(0, 200);
+        broadcastDone("error", 0,
+            `http ${res.status}` + (text.length > 0 ? `: ${text}` : ""));
         return;
     }
 
