@@ -60,6 +60,24 @@ static eos_status_t load_arch_f32(eos_model_t *m, const char *arch,
     return eos_model_meta_f32(m, key, out);
 }
 
+/* Leave the name of what is missing in the last-error slot; the caller
+ * (eos_session_open) logs it. */
+static eos_status_t missing(const char *what, const char *prefix,
+                            const char *name, eos_status_t s) {
+    char msg[192];
+    snprintf(msg, sizeof(msg), "missing %s %s%s%s", what, prefix,
+             prefix[0] != '\0' ? "." : "", name);
+    eosi_set_error(msg);
+    return s;
+}
+
+/* A required <arch>.<suffix> value. */
+static eos_status_t need_arch_u64(eos_model_t *m, const char *arch,
+                                  const char *suffix, uint64_t *out) {
+    eos_status_t s = load_arch_u64(m, arch, suffix, out);
+    return (s == EOS_OK) ? s : missing("metadata", arch, suffix, s);
+}
+
 /* Look up a per-layer weight: "blk.{i}.{name}". Returns NULL if absent. */
 static const eos_tensor_t *find_layer(eos_model_t *m, uint32_t i, const char *name) {
     char key[128];
@@ -119,7 +137,8 @@ eos_status_t eosi_text_open(eos_model_t *model,
     *out = NULL;
 
     arch = eos_model_meta_str(model, "general.architecture");
-    if (arch == NULL) return EOS_E_FORMAT;
+    if (arch == NULL)
+        return missing("metadata", "general", "architecture", EOS_E_FORMAT);
 
     st = (eosi_text_t *)eosi_alloc(sizeof(*st), 16);
     if (st == NULL) return EOS_E_OUT_OF_MEMORY;
@@ -128,19 +147,19 @@ eos_status_t eosi_text_open(eos_model_t *model,
     st->ops   = ops;
 
     /* Required parameters. */
-    if ((s = load_arch_u64(model, arch, "embedding_length",         &v)) != EOS_OK) goto fail;
+    if ((s = need_arch_u64(model, arch, "embedding_length",         &v)) != EOS_OK) goto fail;
     st->n_embd = (uint32_t)v;
-    if ((s = load_arch_u64(model, arch, "block_count",              &v)) != EOS_OK) goto fail;
+    if ((s = need_arch_u64(model, arch, "block_count",              &v)) != EOS_OK) goto fail;
     st->n_layer = (uint32_t)v;
-    if ((s = load_arch_u64(model, arch, "attention.head_count",     &v)) != EOS_OK) goto fail;
+    if ((s = need_arch_u64(model, arch, "attention.head_count",     &v)) != EOS_OK) goto fail;
     st->n_head  = (uint32_t)v;
     if (load_arch_u64(model, arch, "attention.head_count_kv", &v) == EOS_OK)
         st->n_kv_head = (uint32_t)v;
     else
         st->n_kv_head = st->n_head;
-    if ((s = load_arch_u64(model, arch, "feed_forward_length",      &v)) != EOS_OK) goto fail;
+    if ((s = need_arch_u64(model, arch, "feed_forward_length",      &v)) != EOS_OK) goto fail;
     st->n_ff = (uint32_t)v;
-    if ((s = load_arch_u64(model, arch, "context_length",           &v)) != EOS_OK) goto fail;
+    if ((s = need_arch_u64(model, arch, "context_length",           &v)) != EOS_OK) goto fail;
     st->max_context = (uint32_t)v;
     if (max_context > 0 && max_context < st->max_context) st->max_context = max_context;
 
@@ -159,7 +178,10 @@ eos_status_t eosi_text_open(eos_model_t *model,
     st->output_w    = eos_model_tensor_by_name(model, "output.weight");
     if (st->output_w == NULL) st->output_w = st->tok_embd;   /* tied */
     if (st->tok_embd == NULL || st->output_norm == NULL) {
-        s = EOS_E_FORMAT; goto fail;
+        s = missing("tensor", "", st->tok_embd == NULL ? "token_embd.weight"
+                                                       : "output_norm.weight",
+                    EOS_E_FORMAT);
+        goto fail;
     }
     {
         uint32_t vocab_dim_idx = 0;   /* tok_embd shape: [n_embd, n_vocab] in GGUF */
@@ -195,10 +217,20 @@ eos_status_t eosi_text_open(eos_model_t *model,
         st->layer_ffn_gate [i] = find_layer(model, i, "ffn_gate.weight");
         st->layer_ffn_up   [i] = find_layer(model, i, "ffn_up.weight");
         st->layer_ffn_down [i] = find_layer(model, i, "ffn_down.weight");
-        if (!st->layer_attn_norm[i] || !st->layer_attn_q[i] || !st->layer_attn_k[i]
-            || !st->layer_attn_v[i] || !st->layer_attn_o[i] || !st->layer_ffn_norm[i]
-            || !st->layer_ffn_gate[i] || !st->layer_ffn_up[i] || !st->layer_ffn_down[i]) {
-            s = EOS_E_FORMAT; goto fail;
+        {
+            static const char *const names[] = {
+                "attn_norm.weight", "attn_q.weight", "attn_k.weight",
+                "attn_v.weight", "attn_output.weight", "ffn_norm.weight",
+                "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"
+            };
+            unsigned k;
+            for (k = 0; k < sizeof(names) / sizeof(names[0]); ++k) {
+                char blk[24];
+                if (find_layer(model, i, names[k]) != NULL) continue;
+                snprintf(blk, sizeof(blk), "blk.%u", (unsigned)i);
+                s = missing("tensor", blk, names[k], EOS_E_FORMAT);
+                goto fail;
+            }
         }
         /* Track the largest weight so we can size F16-dequant scratch. */
         {

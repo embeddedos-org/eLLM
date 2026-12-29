@@ -7,6 +7,7 @@
  * to the scheduler's step (Phase 1: greedy).
  */
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "eosllm/eosllm.h"
@@ -146,8 +147,12 @@ eos_status_t eos_session_open(eos_model_t                *model,
     if (model != NULL) {
         rc = eosi_text_open(model, &s->ops, s->params.max_context, &s->text);
         if (rc != EOS_OK && rc != EOS_E_UNSUPPORTED) {
-            EOSI_LOG_ERROR("session_open: text decoder open failed "
-                           "(check general.architecture metadata)");
+            /* The decoder leaves the reason in the last-error slot. */
+            const char *why = eos_last_error();
+            char msg[256];
+            snprintf(msg, sizeof(msg), "session_open: text decoder open failed%s%s",
+                     why != NULL ? ": " : "", why != NULL ? why : "");
+            EOSI_LOG_ERROR(msg);
             eos_session_close(s); return rc;
         }
         /* Tokenizer (BPE only in Phase 1). */
