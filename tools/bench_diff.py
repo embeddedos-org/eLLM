@@ -9,7 +9,8 @@ in giga_ops_per_s of candidate vs baseline. Exits non-zero if any
 common record regresses beyond the threshold (default 10%).
 
 Records present in only one side are reported but do not fail the
-diff (so adding a new backend is not a regression).
+diff (so adding a new backend is not a regression), unless nothing at
+all could be compared.
 
 The output is a table on stdout; the exit code is the actionable
 signal for CI.
@@ -96,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
           f"{n_regressed} regressed (>{args.threshold_pct:.1f}%), "
           f"{n_only_cand} new, {n_only_base} removed")
 
+    if n_records == 0:
+        print("\nFAIL: no common records, nothing was compared.", file=sys.stderr)
+        return 1
     if n_regressed > 0:
         print(f"\nFAIL: {n_regressed} record(s) regressed beyond threshold.",
               file=sys.stderr)
