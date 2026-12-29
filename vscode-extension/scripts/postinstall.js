@@ -79,12 +79,13 @@ async function main() {
         || path.join(__dirname, "..", "bin");
     fs.mkdirSync(binDir, { recursive: true });
 
-    // 1. Pick the newest release matching v*.
+    // 1. Pick the newest release matching v*, a stable one if possible.
     console.log(`[eosllm] querying ${REPO} releases…`);
     const releasesJson = await httpGet(
         `https://api.github.com/repos/${REPO}/releases?per_page=10`);
     const releases = JSON.parse(releasesJson.toString("utf8"));
-    const latest = releases.find((r) => /^v\d/.test(r.tag_name) && !r.draft);
+    const eligible = releases.filter((r) => /^v\d/.test(r.tag_name) && !r.draft);
+    const latest = eligible.find((r) => !r.prerelease) || eligible[0];
     if (!latest) {
         console.error(`[eosllm] no eligible release tag found`);
         process.exit(1);
