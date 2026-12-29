@@ -18,6 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32) || defined(_WIN64)
+#  include <windows.h>
+#else
+#  include <sys/stat.h>
+#endif
 
 #include "eosllm/eosllm.h"
 #include "eosllm/model.h"
@@ -98,6 +103,22 @@ static void usage(FILE *to) {
         "filtered to the Llama-family key table.\n");
 }
 
+/* True when both paths name one existing file. */
+static int same_file(const char *a, const char *b) {
+#if defined(_WIN32) || defined(_WIN64)
+    char fa[MAX_PATH], fb[MAX_PATH];
+    DWORD na = GetFullPathNameA(a, sizeof(fa), fa, NULL);
+    DWORD nb = GetFullPathNameA(b, sizeof(fb), fb, NULL);
+    if (na == 0 || na >= sizeof(fa) || nb == 0 || nb >= sizeof(fb))
+        return strcmp(a, b) == 0;
+    return lstrcmpiA(fa, fb) == 0;
+#else
+    struct stat sa, sb;
+    return stat(a, &sa) == 0 && stat(b, &sb) == 0
+        && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
 static int do_from_gguf(const char *in_path, const char *out_path) {
     eos_model_t *src = NULL;
     eos_status_t rc;
@@ -108,6 +129,11 @@ static int do_from_gguf(const char *in_path, const char *out_path) {
     int exit_code = 1;
     FILE *out = NULL;
     uint64_t cap_bits;
+
+    if (same_file(in_path, out_path)) {
+        fprintf(stderr, "input and output are the same file: \"%s\"\n", out_path);
+        return 1;
+    }
 
     rc = eos_init_defaults();
     if (rc != EOS_OK) {
