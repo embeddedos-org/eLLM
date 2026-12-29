@@ -647,7 +647,9 @@ static void serve_one(SOCKET cli) {
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv) {
-    int port = 7777;
+    const char *port_arg = "7777";
+    char *port_end = NULL;
+    long port = 0;
     const char *bind_addr = "127.0.0.1";
     int i;
     SOCKET listener;
@@ -656,7 +658,7 @@ int main(int argc, char **argv) {
     eos_status_t st;
 
     for (i = 1; i < argc; ++i) {
-        if      (!strcmp(argv[i], "--port")          && i + 1 < argc) port = atoi(argv[++i]);
+        if      (!strcmp(argv[i], "--port")          && i + 1 < argc) port_arg = argv[++i];
         else if (!strcmp(argv[i], "--bind")          && i + 1 < argc) bind_addr = argv[++i];
         else if (!strcmp(argv[i], "--allow-origin")  && i + 1 < argc) g_allow_origin = argv[++i];
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
@@ -668,7 +670,12 @@ int main(int argc, char **argv) {
         else { usage(); return 2; }
     }
 
-    if (port <= 0 || port > 65535) { fprintf(stderr, "bad --port\n"); return 2; }
+    if (parse_nonneg_long(port_arg, 65535, &port_end, &port) != 0
+        || *port_end != '\0' || port == 0) {
+        fprintf(stderr, "bad --port '%s', expected a number from 1 to 65535\n",
+                port_arg);
+        return 2;
+    }
 
     if (socket_init() != 0) {
         fprintf(stderr, "socket_init failed\n");
@@ -702,7 +709,7 @@ int main(int argc, char **argv) {
     }
 
     if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        fprintf(stderr, "bind %s:%d failed\n", bind_addr, port);
+        fprintf(stderr, "bind %s:%ld failed\n", bind_addr, port);
         close_socket(listener);
         socket_shutdown();
         return 1;
@@ -714,7 +721,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    fprintf(stdout, "eosllm-server %s listening on http://%s:%d\n",
+    fprintf(stdout, "eosllm-server %s listening on http://%s:%ld\n",
             EOSLLM_SERVER_VERSION, bind_addr, port);
     fflush(stdout);
 
