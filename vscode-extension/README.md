@@ -30,7 +30,7 @@ runs locally; no network round-trip.
 
 | Command | Default keybinding | Notes |
 |---|---|---|
-| `eosllm: Run prompt` | (none) | Quick-pick prompt entry; result shown in chat panel. |
+| `eosllm: Run prompt` | (none) | Asks for a prompt; the result goes to the `eosllm` channel of the Output panel. |
 | `eosllm: Open chat panel` | (none) | Focus the activity-bar chat view. |
 
 ## Architecture
