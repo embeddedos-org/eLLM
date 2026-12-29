@@ -52,6 +52,9 @@ npm install
 npm run build
 # unpacked extension is now under dist/; load it via
 # chrome://extensions → Load unpacked → point at dist/
+npx vite build --mode firefox
+# for Firefox: about:debugging → This Firefox → Load Temporary Add-on →
+# dist-firefox/manifest.json
 ```
 
 To package for the stores:
