@@ -20,8 +20,9 @@
 # Usage:
 #     tools/release/sign_and_notarize_macos.sh <staging_bin_dir>
 #
-# After successful run every binary in <staging_bin_dir> is codesigned
-# AND its notarization ticket is stapled (works offline).
+# After a successful run every binary in <staging_bin_dir> is codesigned
+# and notarized. Plain executables cannot have a stapled ticket (see step
+# 4), so Gatekeeper looks the ticket up online at the first start.
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
