@@ -4,14 +4,14 @@
  * Implements `eosllm-convert from-gguf <input.gguf> -o <output.eosm>`
  * by:
  *   1. Opening the GGUF via the registered format reader.
- *   2. Probing a fixed Llama-style key table for which metadata
+ *   2. Probing a fixed key table for which metadata
  *      entries are actually present.
  *   3. Calling eosi_eosm_from_model(...) with the present specs.
  *   4. Writing the resulting buffer to disk.
  *
  * Lossless pass-through for any built-in dtype (f32 / f16 / q8_0 / q4_k):
  * tensor bytes are copied byte-for-byte; metadata is filtered to the
- * keys this tool knows. New architectures are a one-line table addition.
+ * keys this tool knows. Hyperparameters follow the model's architecture.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -31,23 +31,25 @@ typedef struct {
     uint32_t    arr_elem_type;
 } kv_descr_t;
 
-/* Llama-3 / Llama-2 / TinyLlama key table. Optional keys are simply
- * skipped if absent in the source. Add new architectures as new tables. */
-static const kv_descr_t k_llama_keys[] = {
+/* Metadata keys to copy. Optional keys are simply skipped if absent in
+ * the source. A key that starts with '.' is a hyperparameter: it is read
+ * and written under the model's general.architecture, which is where the
+ * text decoder looks for it. */
+static const kv_descr_t k_keys[] = {
     /* General. */
     { "general.architecture",                       EOSI_EOSM_KV_STRING, 0 },
     { "general.name",                               EOSI_EOSM_KV_STRING, 0 },
     { "general.file_type",                          EOSI_EOSM_KV_U32,    0 },
     /* Architecture hyperparameters. */
-    { "llama.context_length",                       EOSI_EOSM_KV_U32,    0 },
-    { "llama.embedding_length",                     EOSI_EOSM_KV_U32,    0 },
-    { "llama.block_count",                          EOSI_EOSM_KV_U32,    0 },
-    { "llama.feed_forward_length",                  EOSI_EOSM_KV_U32,    0 },
-    { "llama.attention.head_count",                 EOSI_EOSM_KV_U32,    0 },
-    { "llama.attention.head_count_kv",              EOSI_EOSM_KV_U32,    0 },
-    { "llama.attention.layer_norm_rms_epsilon",     EOSI_EOSM_KV_F32,    0 },
-    { "llama.rope.dimension_count",                 EOSI_EOSM_KV_U32,    0 },
-    { "llama.rope.freq_base",                       EOSI_EOSM_KV_F32,    0 },
+    { ".context_length",                            EOSI_EOSM_KV_U32,    0 },
+    { ".embedding_length",                          EOSI_EOSM_KV_U32,    0 },
+    { ".block_count",                               EOSI_EOSM_KV_U32,    0 },
+    { ".feed_forward_length",                       EOSI_EOSM_KV_U32,    0 },
+    { ".attention.head_count",                      EOSI_EOSM_KV_U32,    0 },
+    { ".attention.head_count_kv",                   EOSI_EOSM_KV_U32,    0 },
+    { ".attention.layer_norm_rms_epsilon",          EOSI_EOSM_KV_F32,    0 },
+    { ".rope.dimension_count",                      EOSI_EOSM_KV_U32,    0 },
+    { ".rope.freq_base",                            EOSI_EOSM_KV_F32,    0 },
     /* Tokenizer. */
     { "tokenizer.ggml.model",                       EOSI_EOSM_KV_STRING, 0 },
     { "tokenizer.ggml.pre",                         EOSI_EOSM_KV_STRING, 0 },
@@ -61,28 +63,28 @@ static const kv_descr_t k_llama_keys[] = {
     { "tokenizer.ggml.eos_token_id",                EOSI_EOSM_KV_U32,    0 },
     { "tokenizer.ggml.padding_token_id",            EOSI_EOSM_KV_U32,    0 },
 };
-#define N_LLAMA_KEYS (sizeof(k_llama_keys) / sizeof(k_llama_keys[0]))
+#define N_KEYS (sizeof(k_keys) / sizeof(k_keys[0]))
 
 /* Returns 1 if a key is present (using the right accessor for its type). */
-static int key_present(const eos_model_t *m, const kv_descr_t *d) {
+static int key_present(const eos_model_t *m, const kv_descr_t *d, const char *key) {
     switch (d->type) {
         case EOSI_EOSM_KV_STRING:
-            return eos_model_meta_str(m, d->key) != NULL ? 1 : 0;
+            return eos_model_meta_str(m, key) != NULL ? 1 : 0;
         case EOSI_EOSM_KV_U64:
         case EOSI_EOSM_KV_U32: {
             uint64_t v;
-            return eos_model_meta_u64(m, d->key, &v) == EOS_OK ? 1 : 0;
+            return eos_model_meta_u64(m, key, &v) == EOS_OK ? 1 : 0;
         }
         case EOSI_EOSM_KV_F32: {
             float v;
-            return eos_model_meta_f32(m, d->key, &v) == EOS_OK ? 1 : 0;
+            return eos_model_meta_f32(m, key, &v) == EOS_OK ? 1 : 0;
         }
         case EOSI_EOSM_KV_ARRAY: {
             size_t n = 0;
             if (d->arr_elem_type == EOSI_EOSM_KV_STRING)
-                return eos_model_meta_arr_str_count(m, d->key, &n) == EOS_OK ? 1 : 0;
+                return eos_model_meta_arr_str_count(m, key, &n) == EOS_OK ? 1 : 0;
             if (d->arr_elem_type == EOSI_EOSM_KV_U32)
-                return eos_model_meta_arr_u32_count(m, d->key, &n) == EOS_OK ? 1 : 0;
+                return eos_model_meta_arr_u32_count(m, key, &n) == EOS_OK ? 1 : 0;
             return 0;
         }
         default: return 0;
@@ -95,7 +97,7 @@ static void usage(FILE *to) {
         "\n"
         "Lossless conversion of a GGUF v3 model file into the native\n"
         ".eosm v1 format. Tensor bytes are copied as-is; metadata is\n"
-        "filtered to the Llama-family key table.\n");
+        "filtered to the keys the engine reads.\n");
 }
 
 static int do_from_gguf(const char *in_path, const char *out_path) {
@@ -108,6 +110,8 @@ static int do_from_gguf(const char *in_path, const char *out_path) {
     int exit_code = 1;
     FILE *out = NULL;
     uint64_t cap_bits;
+    const char *arch;
+    char arch_keys[N_KEYS][128];
 
     rc = eos_init_defaults();
     if (rc != EOS_OK) {
@@ -122,14 +126,26 @@ static int do_from_gguf(const char *in_path, const char *out_path) {
         return 1;
     }
 
+    arch = eos_model_meta_str(src, "general.architecture");
+
     /* Filter keys to those actually present. */
-    specs = (eosi_eosm_key_spec_t *)calloc(N_LLAMA_KEYS, sizeof(*specs));
+    specs = (eosi_eosm_key_spec_t *)calloc(N_KEYS, sizeof(*specs));
     if (specs == NULL) { fprintf(stderr, "OOM\n"); goto cleanup; }
-    for (i = 0; i < N_LLAMA_KEYS; ++i) {
-        if (key_present(src, &k_llama_keys[i])) {
-            specs[n_specs].key           = k_llama_keys[i].key;
-            specs[n_specs].type          = k_llama_keys[i].type;
-            specs[n_specs].arr_elem_type = k_llama_keys[i].arr_elem_type;
+    for (i = 0; i < N_KEYS; ++i) {
+        const char *key = k_keys[i].key;
+        if (key[0] == '.') {
+            int n = snprintf(arch_keys[i], sizeof(arch_keys[i]), "%s%s",
+                             arch != NULL ? arch : "llama", key);
+            if (n < 0 || (size_t)n >= sizeof(arch_keys[i])) {
+                fprintf(stderr, "general.architecture is too long\n");
+                goto cleanup;
+            }
+            key = arch_keys[i];
+        }
+        if (key_present(src, &k_keys[i], key)) {
+            specs[n_specs].key           = key;
+            specs[n_specs].type          = k_keys[i].type;
+            specs[n_specs].arr_elem_type = k_keys[i].arr_elem_type;
             n_specs++;
         }
     }
