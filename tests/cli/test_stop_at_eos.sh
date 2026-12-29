@@ -113,15 +113,18 @@ NOEOS="$TMPDIR_/no-eos.gguf"
 write_model "$MODEL" 1
 write_model "$NOEOS" 0
 
+# The time and rate differ from run to run: compare them as 0.
+mask_timing() { sed -E 's/"ms":[0-9]+,"tok_per_s":[0-9]+/"ms":0,"tok_per_s":0/'; }
+
 echo "--- 1. prompt \"a\", --stream-jsonl ---"
-out=$("$CLI" --model "$MODEL" --prompt "a" --n 5 --stream-jsonl)
+out=$("$CLI" --model "$MODEL" --prompt "a" --n 5 --stream-jsonl | mask_timing)
 echo "$out"
 expect='{"t":"b","i":3}
 {"done":true,"reason":"eos","n_tokens":1,"ms":0,"tok_per_s":0}'
 [ "$out" = "$expect" ] || fail "expected \"b\", then reason \"eos\" after 1 token" "$out"
 
 echo "--- 2. prompt \"b\", --stream-jsonl ---"
-out=$("$CLI" --model "$MODEL" --prompt "b" --n 5 --stream-jsonl)
+out=$("$CLI" --model "$MODEL" --prompt "b" --n 5 --stream-jsonl | mask_timing)
 echo "$out"
 [ "$out" = '{"done":true,"reason":"eos","n_tokens":0,"ms":0,"tok_per_s":0}' ] \
   || fail "expected reason \"eos\" with no token" "$out"
@@ -132,7 +135,7 @@ printf '%s\n' "$out"
 [ "$out" = "ab" ] || fail "expected \"ab\" without the </s> text" "$out"
 
 echo "--- 4. no tokenizer.ggml.eos_token_id: runs to --n ---"
-out=$("$CLI" --model "$NOEOS" --prompt "a" --n 5 --stream-jsonl)
+out=$("$CLI" --model "$NOEOS" --prompt "a" --n 5 --stream-jsonl | mask_timing)
 echo "$out"
 last=$(printf '%s\n' "$out" | tail -n 1)
 [ "$last" = '{"done":true,"reason":"max","n_tokens":5,"ms":0,"tok_per_s":0}' ] \
