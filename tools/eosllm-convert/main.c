@@ -92,6 +92,7 @@ static int key_present(const eos_model_t *m, const kv_descr_t *d) {
 static void usage(FILE *to) {
     fprintf(to,
         "Usage: eosllm-convert from-gguf <input.gguf> -o <output.eosm>\n"
+        "       eosllm-convert --version\n"
         "\n"
         "Lossless conversion of a GGUF v3 model file into the native\n"
         ".eosm v1 format. Tensor bytes are copied as-is; metadata is\n"
@@ -197,6 +198,14 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
         usage(stdout); return 0;
+    }
+    if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0) {
+        eos_caps_t c;
+        if (eos_caps(&c) != EOS_OK) { fprintf(stderr, "eos_caps failed\n"); return 1; }
+        fprintf(stdout, "eosllm-convert %s abi=%d eosm=%u\n",
+                eos_version_string(), eos_abi_version(),
+                (unsigned)c.eosm_max_version);
+        return 0;
     }
     fprintf(stderr, "unknown subcommand: %s\n", argv[1]);
     usage(stderr);
