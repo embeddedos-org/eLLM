@@ -508,7 +508,7 @@ all-checks:
 # Mirrors the smoke-all contract: failure in any sub-step exits non-zero.
 # Skipped on Windows hosts (the background-job idiom uses POSIX shell
 # features).
-server-smoke: server
+server-smoke: server cli
 	@set -e; \
 	port=7787; \
 	$(SERVER_BIN) --port $$port >/tmp/eosllm-server.log 2>&1 & \
