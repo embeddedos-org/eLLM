@@ -60,6 +60,17 @@ static eos_status_t load_arch_f32(eos_model_t *m, const char *arch,
     return eos_model_meta_f32(m, key, out);
 }
 
+/* <arch>.rope.scaling.type, or the per-dimension factors of Llama 3.1+. */
+static int has_rope_scaling(eos_model_t *m, const char *arch) {
+    char key[128];
+    const char *type;
+    int n = snprintf(key, sizeof(key), "%s.rope.scaling.type", arch);
+    if (n <= 0 || (size_t)n >= sizeof(key)) return 0;
+    type = eos_model_meta_str(m, key);
+    return (type != NULL && strcmp(type, "none") != 0)
+        || eos_model_tensor_by_name(m, "rope_freqs.weight") != NULL;
+}
+
 /* Look up a per-layer weight: "blk.{i}.{name}". Returns NULL if absent. */
 static const eos_tensor_t *find_layer(eos_model_t *m, uint32_t i, const char *name) {
     char key[128];
@@ -234,6 +245,15 @@ eos_status_t eosi_text_open(eos_model_t *model,
         st->scratch_bytes = (need_w > need_qkv) ? need_w : need_qkv;
         st->scratch = (float *)eosi_alloc(st->scratch_bytes, 16);
         if (st->scratch == NULL) { s = EOS_E_OUT_OF_MEMORY; goto fail; }
+    }
+
+    if (strcmp(arch, "llama") != 0 && strcmp(arch, "qwen2") != 0) {
+        EOSI_LOG_WARN("text: general.architecture is not llama or qwen2; the "
+                      "model is run as llama and its output may be wrong");
+    }
+    if (has_rope_scaling(model, arch)) {
+        EOSI_LOG_WARN("text: the model uses RoPE scaling, which is not "
+                      "implemented; its output may be wrong");
     }
 
     *out = st;
