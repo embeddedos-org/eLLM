@@ -568,6 +568,7 @@ static void serve_one(SOCKET cli) {
         }
         path[i] = '\0';
         if (*p != ' ') { respond_400(cli, "no path"); return; }
+        path[strcspn(path, "?")] = '\0';   /* no route takes parameters */
 
         if (strcmp(method, "GET") == 0 && strcmp(path, "/healthz") == 0) {
             respond_text(cli, 200, "OK", "text/plain", "ok\n");
