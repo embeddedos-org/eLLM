@@ -88,7 +88,8 @@ CORS:
 
 Other limits:
 
-- Request body capped at **64 KiB** (returns `413` otherwise).
+- Request body capped at **64 KiB**, `prompt` at 8191 bytes and `model`
+  at 2047 bytes (returns `413` otherwise).
 - Single-threaded, one connection at a time. Sufficient for a local
   developer-loopback workload (the engine is single-threaded by
   default anyway).

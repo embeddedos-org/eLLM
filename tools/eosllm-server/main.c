@@ -160,7 +160,7 @@ static const char *json_find_key(const char *body, size_t len, const char *key) 
 
 /* Parse a JSON string starting at *cursor (must point at the leading
  * '"'). Writes up to cap-1 bytes into out, NUL-terminates. Returns
- * the length, or -1 on error. */
+ * the length, -1 when malformed, or -2 when it does not fit in cap. */
 static int json_parse_string(const char *cursor, char *out, size_t cap) {
     size_t i = 0, w = 0;
     if (cursor == NULL || cap == 0) return -1;
@@ -186,7 +186,8 @@ static int json_parse_string(const char *cursor, char *out, size_t cap) {
         }
     }
     out[w] = '\0';
-    return cursor[i] == '"' ? (int)w : -1;
+    if (cursor[i] == '"') return (int)w;
+    return cursor[i] == '\0' ? -1 : -2;
 }
 
 /* Strict non-negative decimal integer parse, the CLI-count rule (#40):
@@ -350,6 +351,12 @@ static void respond_405(SOCKET s) {
     respond_text(s, 405, "Method Not Allowed", "text/plain",
                  "405 method not allowed\n");
 }
+static void respond_too_long(SOCKET s, const char *key, size_t max) {
+    char body[128];
+    snprintf(body, sizeof(body),
+             "413 payload too large: \"%s\" is over %zu bytes\n", key, max);
+    respond_text(s, 413, "Payload Too Large", "text/plain", body);
+}
 static void respond_413(SOCKET s) {
     respond_text(s, 413, "Payload Too Large", "text/plain",
                  "413 payload too large\n");
@@ -399,10 +406,13 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     eos_session_t *ss = NULL;
     eos_session_params_t params;
     const char *cursor;
+    int  rc;
 
     /* Parse prompt (required). */
     cursor = json_find_key(body, blen, "prompt");
-    if (cursor == NULL || json_parse_string(cursor, prompt, sizeof(prompt)) < 0) {
+    rc = (cursor != NULL) ? json_parse_string(cursor, prompt, sizeof(prompt)) : -1;
+    if (rc == -2) { respond_too_long(s, "prompt", sizeof(prompt) - 1); return; }
+    if (rc < 0) {
         respond_400(s, "missing or malformed \"prompt\"");
         return;
     }
@@ -420,7 +430,9 @@ static void handle_generate(SOCKET s, const char *body, size_t blen) {
     cursor = json_find_key(body, blen, "model");
     model_path[0] = '\0';
     if (cursor != NULL) {
-        if (json_parse_string(cursor, model_path, sizeof(model_path)) < 0) {
+        rc = json_parse_string(cursor, model_path, sizeof(model_path));
+        if (rc == -2) { respond_too_long(s, "model", sizeof(model_path) - 1); return; }
+        if (rc < 0) {
             respond_400(s, "malformed \"model\"");
             return;
         }
