@@ -5,12 +5,7 @@ description = "Convert HuggingFace / GGUF / safetensors models into eosllm's nat
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = [
-    "safetensors>=0.4.0",
-    "gguf>=0.9.0",
-    "numpy>=1.26.0",
-    "torch>=2.1.0",
-]
+dependencies = []
 
 [project.scripts]
 eosllm-convert = "eosllm_convert.cli:main"
