@@ -133,29 +133,61 @@ static void append_cors(char *buf, size_t cap) {
 /* Tiny JSON helpers — find key, copy string value or read int.        */
 /* ------------------------------------------------------------------ */
 
-/* Locate a "key" in a JSON object, return pointer just past the colon
- * or NULL. Naive but sufficient for the documented schema; unknown
- * structure is rejected by the consumer below. */
+static size_t json_skip_ws(const char *b, size_t len, size_t i) {
+    while (i < len && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r')) i++;
+    return i;
+}
+
+/* b[i] is the opening quote; returns the index past the closing one, or
+ * len when the string is not terminated. */
+static size_t json_skip_string(const char *b, size_t len, size_t i) {
+    for (++i; i < len; ++i) {
+        if (b[i] == '\\') { ++i; continue; }
+        if (b[i] == '"') return i + 1;
+    }
+    return len;
+}
+
+/* Skip one value: stops at the ',' or '}' that ends the member. */
+static size_t json_skip_value(const char *b, size_t len, size_t i) {
+    size_t depth = 0;
+    while (i < len) {
+        char c = b[i];
+        if (c == '"') { i = json_skip_string(b, len, i); continue; }
+        if (depth == 0 && (c == ',' || c == '}')) return i;
+        if (c == '{' || c == '[') depth++;
+        if ((c == '}' || c == ']') && depth > 0) depth--;
+        i++;
+    }
+    return len;
+}
+
+/* Locate a top-level "key" of a JSON object; returns a pointer to its
+ * value, or NULL when the key is absent or the body is not an object.
+ * Members are walked one by one so that a string value or a nested key
+ * with the same text is never taken for the key. */
 static const char *json_find_key(const char *body, size_t len, const char *key) {
     size_t klen = strlen(key);
     size_t i;
-    if (body == NULL || len == 0) return NULL;
-    for (i = 0; i + klen + 2 < len; ++i) {
-        if (body[i] != '"') continue;
-        if (memcmp(body + i + 1, key, klen) != 0) continue;
-        if (body[i + 1 + klen] != '"') continue;
-        /* Skip past key. Find first ':'. */
-        size_t j = i + 2 + klen;
-        while (j < len && body[j] != ':') {
-            if (body[j] != ' ' && body[j] != '\t') return NULL;
-            j++;
-        }
-        if (j >= len) return NULL;
-        j++;
-        while (j < len && (body[j] == ' ' || body[j] == '\t' || body[j] == '\n')) j++;
-        return body + j;
+    if (body == NULL) return NULL;
+    i = json_skip_ws(body, len, 0);
+    if (i >= len || body[i] != '{') return NULL;
+    i++;
+    for (;;) {
+        size_t k, end;
+        i = json_skip_ws(body, len, i);
+        if (i >= len || body[i] != '"') return NULL;
+        k   = i + 1;
+        end = json_skip_string(body, len, i);
+        i   = json_skip_ws(body, len, end);
+        if (i >= len || body[i] != ':') return NULL;
+        i = json_skip_ws(body, len, i + 1);
+        if (i >= len) return NULL;
+        if (end - 1 - k == klen && memcmp(body + k, key, klen) == 0) return body + i;
+        i = json_skip_value(body, len, i);
+        if (i >= len || body[i] != ',') return NULL;
+        i++;
     }
-    return NULL;
 }
 
 /* Parse a JSON string starting at *cursor (must point at the leading
