@@ -60,6 +60,7 @@ static const kv_descr_t k_llama_keys[] = {
     { "tokenizer.ggml.bos_token_id",                EOSI_EOSM_KV_U32,    0 },
     { "tokenizer.ggml.eos_token_id",                EOSI_EOSM_KV_U32,    0 },
     { "tokenizer.ggml.padding_token_id",            EOSI_EOSM_KV_U32,    0 },
+    { "tokenizer.ggml.add_bos_token",               EOSI_EOSM_KV_U32,    0 },
 };
 #define N_LLAMA_KEYS (sizeof(k_llama_keys) / sizeof(k_llama_keys[0]))
 

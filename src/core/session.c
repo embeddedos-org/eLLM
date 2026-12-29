@@ -11,6 +11,7 @@
 
 #include "eosllm/eosllm.h"
 #include "eosllm/backend.h"
+#include "eosllm/model.h"
 
 #include "internal.h"
 #include "../modality/text/text.h"
@@ -34,6 +35,10 @@ struct eos_session {
      * not in the KV cache yet. */
     uint32_t                    pending_token;
     int                         has_pending;
+
+    /* tokenizer.ggml.add_bos_token and bos_token_id. */
+    int                         add_bos;
+    uint32_t                    bos_id;
 };
 
 /* ------------------------------------------------------------------ */
@@ -160,6 +165,15 @@ eos_status_t eos_session_open(eos_model_t                *model,
                 eos_session_close(s); return rc;
             }
         }
+        {
+            uint64_t add = 0, bos = 0;
+            if (eos_model_meta_u64(model, "tokenizer.ggml.add_bos_token", &add) == EOS_OK
+                && add != 0
+                && eos_model_meta_u64(model, "tokenizer.ggml.bos_token_id", &bos) == EOS_OK) {
+                s->add_bos = 1;
+                s->bos_id  = (uint32_t)bos;
+            }
+        }
         /* Scheduler. */
         sched_name = (s->params.scheduler != NULL) ? s->params.scheduler : "greedy";
         s->sched_vt = find_scheduler(sched_name);
@@ -207,6 +221,14 @@ eos_status_t eos_session_feed(eos_session_t      *session,
         s = session->tok_vt->encode(session->tok_state,
                                     (const char *)data, len, ids, &n);
         if (s != EOS_OK) { eosi_free(ids); return s; }
+        /* The first input of a session starts with the BOS token if the
+         * model asks for it. ids has room: cap is at least n + 8. */
+        if (session->add_bos && session->text->pos == 0 && !session->has_pending
+            && (n == 0 || ids[0] != session->bos_id)) {
+            memmove(ids + 1, ids, n * sizeof(uint32_t));
+            ids[0] = session->bos_id;
+            n++;
+        }
         if (n == 0) { eosi_free(ids); return EOS_OK; }
 
         /* Stage 2: prefill the KV cache with every token except the
