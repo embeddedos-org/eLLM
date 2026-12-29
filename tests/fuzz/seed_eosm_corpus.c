@@ -86,9 +86,11 @@ int main(int argc, char **argv) {
         snprintf(path, sizeof(path), "%s/seed_%02d.eosm", dir, seed);
         if (write_buffer(path, buf, bytes) != 0) {
             fprintf(stderr, "cannot write %s\n", path);
+            eos_free(buf);
             return 1;
         }
         fprintf(stdout, "wrote %s (%zu bytes)\n", path, bytes);
+        eos_free(buf);
         buf = NULL; bytes = 0;
     }
     return 0;
