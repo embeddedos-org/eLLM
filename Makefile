@@ -619,7 +619,7 @@ sanitize-cli:
 	@echo "sanitize-cli: OK"
 
 clean:
-	rm -f $(OBJ) $(LIB) $(TEST_BIN) $(CLI_BIN) $(BENCH_BIN) $(CONVERT_BIN) $(SERVER_BIN) \
+	rm -f $(OBJ) $(OBJ:.o=.d) $(LIB) $(TEST_BIN) $(CLI_BIN) $(BENCH_BIN) $(CONVERT_BIN) $(SERVER_BIN) \
 	      $(FUZZ_EOSM_BIN) $(FUZZ_SEED_BIN) \
 	      $(FUZZ_GGUF_BIN) $(FUZZ_GGUF_SEED) \
 	      .determinism.run1 .determinism.run2 .determinism.run3
@@ -656,6 +656,10 @@ determinism: $(TEST_BIN)
 # ---------------------------------------------------------------------
 # Auto-rules
 # ---------------------------------------------------------------------
+# -MMD writes the headers each object uses to a .d file; -MP keeps make
+# working when one of them is deleted.
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(OBJ:.o=.d)
 
