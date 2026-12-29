@@ -41,6 +41,9 @@ interface DoneLine {
  * Stable contract: see docs/cli.md in the engine repo.
  */
 class EosllmSession extends EventEmitter {
+    /** Sessions whose process has not ended yet. */
+    static readonly running = new Set<EosllmSession>();
+
     private proc: ChildProcess | null = null;
     private buf = "";
     private finished = false;
@@ -81,7 +84,9 @@ class EosllmSession extends EventEmitter {
             // Forward stderr to the extension log, never to the chat UI.
             console.error(`[eosllm-cli] ${chunk.toString().trimEnd()}`);
         });
+        EosllmSession.running.add(this);
         this.proc.on("close", (code) => {
+            EosllmSession.running.delete(this);
             // A failed run normally ends with its own "reason":"error"
             // terminator and then exits 1; finish() keeps that one.
             if (code !== 0 && code !== null) {
@@ -327,4 +332,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     void os; // imported for platform-specific extensions; no-op today
 }
 
-export function deactivate(): void { /* no-op */ }
+export function deactivate(): void {
+    for (const sess of EosllmSession.running) { sess.cancel(); }
+}
