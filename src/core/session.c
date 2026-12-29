@@ -251,6 +251,10 @@ eos_status_t eos_session_step(eos_session_t *session, uint32_t *out_token) {
     eosi_set_error(NULL);
     if (session == NULL || out_token == NULL) return EOS_E_INVALID_ARG;
     if (session->sched_vt == NULL) return EOS_E_UNSUPPORTED;
+    if (session->text != NULL && !session->has_pending) {
+        EOSI_LOG_ERROR("session_step: no input has been fed, nothing to continue");
+        return EOS_E_INVALID_ARG;
+    }
     s = session->sched_vt->step(session->sched_state, out_token);
     if (s == EOS_OK) {
         /* step() consumed the pending token; the one it returns is fed
