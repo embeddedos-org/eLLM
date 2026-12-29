@@ -55,6 +55,9 @@ async function loadSettings(): Promise<Settings> {
 
 let active: AbortController | null = null;
 
+/** Marks the latest request as replaced. */
+let replace = (): void => { /* no request yet */ };
+
 function broadcastToken(text: string, id: number): void {
     void chrome.runtime.sendMessage({
         kind: "token", t: text, i: id,
@@ -78,12 +81,24 @@ async function streamGenerate(
     prompt: string,
     maxTokens: number,
 ): Promise<void> {
+    replace();
     if (active !== null) {
         active.abort();
         active = null;
     }
     const ctl = new AbortController();
     active = ctl;
+
+    // A newer prompt replaces this request. What is left of it must not
+    // reach the popup, which would take it for the new reply.
+    let replaced = false;
+    replace = () => { replaced = true; };
+    const reportToken: typeof broadcastToken = (...args) => {
+        if (!replaced) { broadcastToken(...args); }
+    };
+    const reportDone: typeof broadcastDone = (...args) => {
+        if (!replaced) { broadcastDone(...args); }
+    };
 
     const url  = `${settings.serverUrl.replace(/\/$/, "")}/generate`;
     const body: Record<string, unknown> = {
@@ -102,13 +117,13 @@ async function streamGenerate(
             signal:  ctl.signal,
         });
     } catch (err: unknown) {
-        broadcastDone("error", 0,
+        reportDone("error", 0,
             `fetch failed: ${(err as Error).message}`);
         return;
     }
 
     if (!res.ok || !res.body) {
-        broadcastDone("error", 0, `http ${res.status}`);
+        reportDone("error", 0, `http ${res.status}`);
         return;
     }
 
@@ -142,9 +157,9 @@ async function streamGenerate(
                     const obj = JSON.parse(dataLine);
                     if (currentEvent === "token" && typeof obj.t === "string") {
                         nTokens++;
-                        broadcastToken(obj.t, obj.i ?? 0);
+                        reportToken(obj.t, obj.i ?? 0);
                     } else if (currentEvent === "done") {
-                        broadcastDone(obj.reason ?? "max",
+                        reportDone(obj.reason ?? "max",
                                        obj.n_tokens ?? nTokens,
                                        obj.detail);
                         return;
@@ -155,12 +170,12 @@ async function streamGenerate(
             }
         }
         // Stream ended without a `done` event — synthesize one.
-        broadcastDone("max", nTokens);
+        reportDone("max", nTokens);
     } catch (err: unknown) {
         if ((err as Error).name === "AbortError") {
-            broadcastDone("user", nTokens);
+            reportDone("user", nTokens);
         } else {
-            broadcastDone("error", nTokens, (err as Error).message);
+            reportDone("error", nTokens, (err as Error).message);
         }
     } finally {
         if (active === ctl) { active = null; }
