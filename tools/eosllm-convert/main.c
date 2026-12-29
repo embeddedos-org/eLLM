@@ -95,7 +95,9 @@ static void usage(FILE *to) {
         "\n"
         "Lossless conversion of a GGUF v3 model file into the native\n"
         ".eosm v1 format. Tensor bytes are copied as-is; metadata is\n"
-        "filtered to the Llama-family key table.\n");
+        "filtered to the Llama-family key table.\n"
+        "\n"
+        "Exit status: 0 converted, 1 conversion failed, 2 usage error.\n");
 }
 
 static int do_from_gguf(const char *in_path, const char *out_path) {
@@ -182,7 +184,7 @@ cleanup:
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { usage(stderr); return 1; }
+    if (argc < 2) { usage(stderr); return 2; }
     if (strcmp(argv[1], "from-gguf") == 0) {
         const char *in = NULL, *out = NULL;
         int i;
@@ -190,9 +192,9 @@ int main(int argc, char **argv) {
             if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out = argv[++i]; }
             else if (in == NULL) { in = argv[i]; }
             else { fprintf(stderr, "unexpected positional arg: %s\n", argv[i]);
-                   usage(stderr); return 1; }
+                   usage(stderr); return 2; }
         }
-        if (in == NULL || out == NULL) { usage(stderr); return 1; }
+        if (in == NULL || out == NULL) { usage(stderr); return 2; }
         return do_from_gguf(in, out);
     }
     if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
@@ -200,5 +202,5 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "unknown subcommand: %s\n", argv[1]);
     usage(stderr);
-    return 1;
+    return 2;
 }
