@@ -154,8 +154,9 @@ async function streamGenerate(
                 }
             }
         }
-        // Stream ended without a `done` event — synthesize one.
-        broadcastDone("max", nTokens);
+        // The server always sends `done`, so the reply is incomplete.
+        broadcastDone("error", nTokens,
+            "connection closed before the reply was complete");
     } catch (err: unknown) {
         if ((err as Error).name === "AbortError") {
             broadcastDone("user", nTokens);
