@@ -30,7 +30,12 @@ interface PingRequest {
     kind: "ping";
 }
 
-type IncomingMessage = GenerateRequest | CancelRequest | PingRequest;
+interface StateRequest {
+    kind: "state";
+}
+
+type IncomingMessage =
+    GenerateRequest | CancelRequest | PingRequest | StateRequest;
 
 interface Settings {
     serverUrl: string;   // default "http://127.0.0.1:7777"
@@ -55,13 +60,23 @@ async function loadSettings(): Promise<Settings> {
 
 let active: AbortController | null = null;
 
+/** The last exchange, for a popup that is opened again. */
+interface Exchange {
+    prompt: string;
+    text: string;
+    done?: { reason: string; n_tokens: number; detail?: string };
+}
+let last: Exchange | null = null;
+
 function broadcastToken(text: string, id: number): void {
+    if (last !== null) { last.text += text; }
     void chrome.runtime.sendMessage({
         kind: "token", t: text, i: id,
     }).catch(() => { /* popup may be closed */ });
 }
 
 function broadcastDone(reason: string, nTokens: number, detail?: string): void {
+    if (last !== null) { last.done = { reason, n_tokens: nTokens, detail }; }
     void chrome.runtime.sendMessage({
         kind: "done", reason, n_tokens: nTokens, detail,
     }).catch(() => { /* popup may be closed */ });
@@ -185,7 +200,12 @@ chrome.runtime.onMessage.addListener((
         sendResponse({ ok: true });
         return false;
     }
+    if (msg.kind === "state") {
+        sendResponse(last);
+        return false;
+    }
     if (msg.kind === "generate") {
+        last = { prompt: msg.prompt, text: "" };
         loadSettings().then((s) =>
             streamGenerate(s, msg.prompt, msg.maxTokens)
         ).catch((e: Error) =>
