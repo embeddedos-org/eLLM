@@ -99,6 +99,32 @@ static eos_status_t matmul_w(const eosi_text_t *st,
     }
 }
 
+/* Find the scheme for a quantized token embedding and its row size. */
+static eos_status_t resolve_embd_quant(eosi_text_t *st) {
+    const eosi_registry_t *r = eosi_registry();
+    const eos_dtype_t dt = eos_tensor_dtype(st->tok_embd);
+    eos_quant_layout_t lay;
+    size_t i;
+    if (dt == EOS_DT_F32 || dt == EOS_DT_F16) return EOS_OK;
+    for (i = 0; i < r->n_quants; ++i) {
+        if (r->quants[i]->dtype == dt) st->embd_quant = r->quants[i];
+    }
+    if (st->embd_quant == NULL || st->embd_quant->dequantize == NULL) {
+        EOSI_LOG_ERROR("text: no quant scheme for the token_embd dtype in this build");
+        return EOS_E_FORMAT;
+    }
+    memset(&lay, 0, sizeof(lay));
+    st->embd_quant->layout(&lay);
+    if (lay.elements_per_block == 0 || st->n_embd % lay.elements_per_block != 0
+        || st->tok_embd->dims[0] != st->n_embd) {
+        EOSI_LOG_ERROR("text: quantized token_embd row is not a whole number of blocks");
+        return EOS_E_FORMAT;
+    }
+    st->embd_row_bytes = (size_t)(st->n_embd / lay.elements_per_block)
+                         * lay.bytes_per_block;
+    return EOS_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* eosi_text_open                                                      */
 /* ------------------------------------------------------------------ */
@@ -167,6 +193,8 @@ eos_status_t eosi_text_open(eos_model_t *model,
         if (st->n_vocab == 0) st->n_vocab = st->tok_embd->dims[0];
         (void)vocab_dim_idx;
     }
+
+    if ((s = resolve_embd_quant(st)) != EOS_OK) goto fail;
 
     /* Per-layer pointers. */
 #define ALLOC_LAYER_PTRS(field) \
@@ -320,12 +348,10 @@ eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
                                     + (size_t)in_token * n_embd;
             for (i = 0; i < n_embd; ++i) x[i] = eosi_f16_to_f32(src[i]);
         } else {
-            /*
-             * Quantized embeddings: dequantize the row via the
-             * registered quant scheme. For Phase 1 we materialize the
-             * whole vocab row using its layout. (Slow; revisit later.)
-             */
-            return EOS_E_UNSUPPORTED;
+            eos_status_t r = st->embd_quant->dequantize(
+                (const uint8_t *)td + (size_t)in_token * st->embd_row_bytes,
+                x, n_embd);
+            if (r != EOS_OK) return r;
         }
     }
 

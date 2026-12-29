@@ -11,6 +11,7 @@
 #include "eosllm/model.h"
 #include "eosllm/tensor.h"
 #include "eosllm/backend.h"
+#include "eosllm/quant.h"
 
 /*
  * Per-session text decoder state. Allocated by text_open, freed by
@@ -35,6 +36,8 @@ typedef struct {
 
     /* Tensor pointers (looked up by name). */
     const eos_tensor_t  *tok_embd;       /* [n_vocab, n_embd] */
+    const eos_quant_vt_t *embd_quant;    /* scheme of tok_embd; NULL for f32/f16 */
+    size_t                embd_row_bytes; /* one quantized row */
     const eos_tensor_t  *output_norm;    /* [n_embd] */
     const eos_tensor_t  *output_w;       /* [n_vocab, n_embd] (may alias tok_embd) */
     const eos_tensor_t **layer_attn_norm;   /* [n_layer] each [n_embd] */
