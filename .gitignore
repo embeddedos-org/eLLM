@@ -11,6 +11,11 @@ tools/eosllm-cli/eosllm-cli
 tools/eosllm-bench/eosllm-bench
 tools/eosllm-convert/eosllm-convert
 tools/eosllm-server/eosllm-server
+tests/fuzz/fuzz_eosm
+tests/fuzz/fuzz_gguf
+tests/fuzz/seed_eosm_corpus
+tests/fuzz/seed_gguf_corpus
+*.dSYM/
 
 # VS Code / browser-extension build outputs
 vscode-extension/node_modules/
