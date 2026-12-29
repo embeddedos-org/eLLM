@@ -169,7 +169,7 @@ it.
 | `general.architecture`        | STRING   | One of `"llama"`, `"qwen2"`, `"phi"`, `"bitnet"`, `"llava"`, `"whisper"`. |
 | `general.eosm.version`        | U32      | Must equal the header's `version`.                         |
 | `general.alignment`           | U32      | Must equal the header's `alignment`.                       |
-| `tokenizer.ggml.model`        | STRING   | `"bpe"` or `"spm"`. Required if `CAP_MODALITY_TEXT` set.   |
+| `tokenizer.ggml.model`        | STRING   | As in GGUF: `"llama"` (SentencePiece-style vocabulary) or `"gpt2"` (byte-level BPE). Required if `CAP_MODALITY_TEXT` set.   |
 
 Optional GGUF-compatible keys (`tokenizer.ggml.*`, `llama.context_length`,
 etc.) carry the same meaning as in GGUF.
