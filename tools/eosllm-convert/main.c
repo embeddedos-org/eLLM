@@ -13,11 +13,15 @@
  * tensor bytes are copied byte-for-byte; metadata is filtered to the
  * keys this tool knows. New architectures are a one-line table addition.
  */
+#define _POSIX_C_SOURCE 200809L     /* lstat */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32) && !defined(_WIN64)
+#  include <sys/stat.h>
+#endif
 
 #include "eosllm/eosllm.h"
 #include "eosllm/model.h"
@@ -98,6 +102,19 @@ static void usage(FILE *to) {
         "filtered to the Llama-family key table.\n");
 }
 
+/* True for an existing path that must be written in place: a device or
+ * pipe such as /dev/stdout, or a symbolic link, which a rename would
+ * replace. */
+static int is_special(const char *path) {
+#if defined(_WIN32) || defined(_WIN64)
+    (void)path;
+    return 0;
+#else
+    struct stat sb;
+    return lstat(path, &sb) == 0 && !S_ISREG(sb.st_mode);
+#endif
+}
+
 static int do_from_gguf(const char *in_path, const char *out_path) {
     eos_model_t *src = NULL;
     eos_status_t rc;
@@ -107,6 +124,8 @@ static int do_from_gguf(const char *in_path, const char *out_path) {
     size_t bytes = 0;
     int exit_code = 1;
     FILE *out = NULL;
+    char *part_path = NULL;
+    int in_place;
     uint64_t cap_bits;
 
     rc = eos_init_defaults();
@@ -159,20 +178,40 @@ static int do_from_gguf(const char *in_path, const char *out_path) {
         goto cleanup;
     }
 
-    out = fopen(out_path, "wb");
+    /* Write next to the output and rename once complete, so a failure
+     * never leaves a truncated file at out_path. */
+    part_path = (char *)malloc(strlen(out_path) + sizeof(".part"));
+    if (part_path == NULL) { fprintf(stderr, "OOM\n"); goto cleanup; }
+    strcpy(part_path, out_path);
+    in_place = is_special(out_path);
+    if (!in_place) strcat(part_path, ".part");
+    out = fopen(part_path, "wb");
     if (out == NULL) {
-        fprintf(stderr, "cannot open output \"%s\" for writing\n", out_path);
+        fprintf(stderr, "cannot open output \"%s\" for writing\n", part_path);
         goto cleanup;
     }
-    if (fwrite(buf, 1, bytes, out) != bytes) {
-        fprintf(stderr, "short write to \"%s\"\n", out_path);
+    {
+        int ok = fwrite(buf, 1, bytes, out) == bytes;
+        if (fclose(out) != 0) ok = 0;   /* a full disk may only show here */
+        if (!ok) {
+            fprintf(stderr, "writing \"%s\" failed\n", part_path);
+            if (!in_place) remove(part_path);
+            goto cleanup;
+        }
+    }
+#if defined(_WIN32) || defined(_WIN64)
+    remove(out_path);                   /* rename() does not replace there */
+#endif
+    if (!in_place && rename(part_path, out_path) != 0) {
+        fprintf(stderr, "cannot rename \"%s\" to \"%s\"\n", part_path, out_path);
+        remove(part_path);
         goto cleanup;
     }
     fprintf(stdout, "[eosllm-convert] wrote %zu bytes\n", bytes);
     exit_code = 0;
 
 cleanup:
-    if (out  != NULL) fclose(out);
+    free(part_path);
     free(specs);
     /* buf was allocated via the engine's OS shim; release it through
      * the matching public helper. */
