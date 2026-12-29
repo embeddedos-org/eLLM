@@ -146,8 +146,9 @@ compensating controls, not because we believe they are unimportant.
    pre-tokenizer is not implemented. Encodings for those models will
    not match the reference Python `tokenizers` library; a `WARN` is
    logged. Tracked in Session 1's full close-out.
-5. **AVX2 / NEON kernels are bit-exact-vs-scalar tested for `matmul_q4_k`
-   only** (within 1e-4 on randomized inputs). NEON parity is exercised
+5. **AVX2 / NEON kernels are compared with the scalar ones for
+   `matmul_q4_k` only** (within 1e-4 on randomized inputs; 5e-3 relative
+   for the AVX2 int8 path). NEON parity is exercised
    via the cross-aarch64 CI cell with qemu-user-static; not on the
    developer host. `matmul_q8_0` SIMD paths and `matmul_f32` random
    parity are still pending.

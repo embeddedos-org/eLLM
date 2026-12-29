@@ -16,7 +16,9 @@ core to add a backend.
    sections of the top-level `Makefile`.
 4. Add a default flag in `build/config.mk.in`.
 5. Add an oracle-parity test under `tests/unit/`: feed random inputs
-   to your kernel and to `eosi_scalar_*`, assert bit-equality.
+   to your kernel and to `eosi_scalar_*`, and assert that the results
+   agree within a tolerance (see `docs/quant_schemes.md` for the ones in
+   use).
 
 See `src/kernels/avx2/avx2.c` and `src/kernels/neon/neon.c` for the
 template.
