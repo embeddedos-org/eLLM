@@ -376,6 +376,11 @@ int main(int argc, char **argv) {
     }
 
     if (show_caps) {
+#if defined(_WIN32) || defined(_WIN64)
+        const unsigned on_win32 = 1u;
+#else
+        const unsigned on_win32 = 0u;
+#endif
         eos_caps_t c;
         eos_status_t init_rc = eos_init_defaults();
         if (init_rc != EOS_OK) {
@@ -388,8 +393,10 @@ int main(int argc, char **argv) {
         fprintf(stdout, "  \"library_version\": \"%s\",\n", eos_version_string());
         fprintf(stdout, "  \"abi_version\": %d,\n",          eos_abi_version());
         fprintf(stdout, "  \"compile_time\": {\n");
-        fprintf(stdout, "    \"posix\": %u, \"zephyr\": %u, \"freertos\": %u, \"baremetal\": %u,\n",
-                c.have_posix, c.have_zephyr, c.have_freertos, c.have_baremetal);
+        fprintf(stdout, "    \"posix\": %u, \"win32\": %u, \"zephyr\": %u, "
+                "\"freertos\": %u, \"baremetal\": %u,\n",
+                c.have_posix, on_win32, c.have_zephyr, c.have_freertos,
+                c.have_baremetal);
         fprintf(stdout, "    \"threads\": %u,\n", c.have_threads);
         fprintf(stdout, "    \"kernels\": { \"scalar\": %u, \"avx2\": %u, \"avx512\": %u, "
                 "\"neon\": %u, \"sve\": %u, \"rvv\": %u, \"hvx\": %u, \"npu\": %u },\n",
