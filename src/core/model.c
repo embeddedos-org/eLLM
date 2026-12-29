@@ -69,6 +69,8 @@ eos_status_t eos_model_open(const char *path, eos_model_t **out_model) {
     }
 
     shim_close(handle);
+    EOSI_LOG_ERROR("eos_model_open: not a model file in a supported format "
+                   "(GGUF v3 or .eosm)");
     return EOS_E_FORMAT;
 }
 
