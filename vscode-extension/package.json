@@ -89,6 +89,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -p . -w",
+    "test": "node --test",
     "postinstall": "node ./scripts/postinstall.js",
     "package": "vsce package",
     "publish": "vsce publish"

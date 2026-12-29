@@ -43,6 +43,7 @@ interface DoneLine {
 class EosllmSession extends EventEmitter {
     private proc: ChildProcess | null = null;
     private buf = "";
+    private finished = false;
 
     constructor(
         private readonly cliPath: string,
@@ -67,7 +68,7 @@ class EosllmSession extends EventEmitter {
         // ChildProcess's static type doesn't narrow that. Guard
         // explicitly so strict-mode tsc is happy.
         if (this.proc.stdout === null || this.proc.stderr === null) {
-            this.emit("done", {
+            this.finish({
                 done: true, reason: "error", n_tokens: 0, ms: 0,
                 tok_per_s: 0,
                 detail: "spawn returned no stdout/stderr",
@@ -81,8 +82,10 @@ class EosllmSession extends EventEmitter {
             console.error(`[eosllm-cli] ${chunk.toString().trimEnd()}`);
         });
         this.proc.on("close", (code) => {
+            // A failed run normally ends with its own "reason":"error"
+            // terminator and then exits 1; finish() keeps that one.
             if (code !== 0 && code !== null) {
-                this.emit("done", {
+                this.finish({
                     done: true,
                     reason: "error",
                     n_tokens: 0,
@@ -93,7 +96,7 @@ class EosllmSession extends EventEmitter {
             }
         });
         this.proc.on("error", (err: Error) => {
-            this.emit("done", {
+            this.finish({
                 done: true,
                 reason: "error",
                 n_tokens: 0,
@@ -111,6 +114,13 @@ class EosllmSession extends EventEmitter {
         }
     }
 
+    /** Emit "done" the first time only. */
+    private finish(d: DoneLine): void {
+        if (this.finished) { return; }
+        this.finished = true;
+        this.emit("done", d);
+    }
+
     private onChunk(chunk: string): void {
         this.buf += chunk;
         let nl: number;
@@ -122,7 +132,7 @@ class EosllmSession extends EventEmitter {
             try {
                 const obj = JSON.parse(line);
                 if (obj && obj.done === true) {
-                    this.emit("done", obj as DoneLine);
+                    this.finish(obj as DoneLine);
                 } else if (obj && typeof obj.t === "string") {
                     this.emit("token", obj as TokenLine);
                 }
