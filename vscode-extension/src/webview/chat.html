@@ -103,7 +103,8 @@
       const m = document.createElement("div");
       m.className = "meta";
       m.textContent = "[done: " + msg.reason + ", "
-        + (msg.n_tokens || 0) + " tokens]";
+        + (msg.n_tokens || 0) + " tokens"
+        + (msg.detail ? ": " + msg.detail : "") + "]";
       append(m);
       assistantSpan = null;
     }
