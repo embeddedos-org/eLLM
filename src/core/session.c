@@ -214,27 +214,19 @@ eos_status_t eos_session_feed(eos_session_t      *session,
          * the decoder before sampling, so the last token is held back
          * as the seed; prefilling it as well would put it in the cache
          * twice. A token still pending from an earlier feed or step
-         * goes in first. */
+         * goes in first. No logits are needed here. */
         {
-            float *throwaway = (float *)eosi_alloc(
-                session->text->n_vocab * sizeof(float), 16);
-            if (throwaway == NULL) { eosi_free(ids); return EOS_E_OUT_OF_MEMORY; }
             if (session->has_pending) {
                 eos_status_t r = eosi_text_step(session->text,
                                                 session->pending_token,
-                                                throwaway);
-                if (r != EOS_OK) {
-                    eosi_free(throwaway); eosi_free(ids); return r;
-                }
+                                                NULL);
+                if (r != EOS_OK) { eosi_free(ids); return r; }
                 session->has_pending = 0;
             }
             for (i = 0; i + 1 < n; ++i) {
-                eos_status_t r = eosi_text_step(session->text, ids[i], throwaway);
-                if (r != EOS_OK) {
-                    eosi_free(throwaway); eosi_free(ids); return r;
-                }
+                eos_status_t r = eosi_text_step(session->text, ids[i], NULL);
+                if (r != EOS_OK) { eosi_free(ids); return r; }
             }
-            eosi_free(throwaway);
         }
         session->pending_token = ids[n - 1];
         session->has_pending   = 1;

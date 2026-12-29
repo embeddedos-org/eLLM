@@ -69,7 +69,7 @@ eos_status_t eosi_text_open(eos_model_t *model,
                             eosi_text_t **out);
 
 /* Append one token into the cache, return its logits in out_logits
- * (which the caller has sized to n_vocab). */
+ * (which the caller has sized to n_vocab). NULL skips computing them. */
 eos_status_t eosi_text_step(eosi_text_t *st, uint32_t in_token,
                             float *out_logits);
 
