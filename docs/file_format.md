@@ -73,7 +73,7 @@ header-declared `alignment`.
 
 | Off | Size | Field                        | Notes                                                           |
 |----:|-----:|------------------------------|-----------------------------------------------------------------|
-|   0 |    4 | `magic`                      | ASCII `"EOSM"` (0x4D, 0x53, 0x4F, 0x45 on disk; little-endian "EOSM"). |
+|   0 |    4 | `magic`                      | ASCII `"EOSM"`: 0x45, 0x4F, 0x53, 0x4D on disk (0x4D534F45 as `u32`). |
 |   4 |    4 | `version`                    | `u32`, current = `1`. Reader rejects `version > MAX_SUPPORTED`. |
 |   8 |    8 | `n_capability_bytes`         | `u64`, length of the capability-bits section that follows.     |
 |  16 |    8 | `n_metadata_kv`              | `u64`, count of entries in the metadata KV section.            |
