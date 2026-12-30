@@ -1760,6 +1760,87 @@ static void test_neon_q8_0_parity(void) {
         CHECK(nan_ok, "neon matmul_q8_0_int8 propagates NaN activation across all cols");
     }
 
+    /* +/-Inf activation parity across n=3 (exact f32) vs n=4,5 (int8 path)
+     * vs scalar oracle, including +Inf/-Inf cancellation, Inf*0, and
+     * multi-tile fallback on row 1 of m=2. */
+    {
+        static const uint32_t inf_ns[3] = { 3, 4, 5 };
+        eosi_f16_t one_h = eosi_f32_to_f16(1.0f);
+        uint32_t j, b, p, ni_inf;
+        int inf_ok = 1;
+
+        for (j = 0; j < 5; ++j) {
+            for (b = 0; b < max_blocks; ++b) {
+                uint8_t *blk = bq + ((size_t)j * max_blocks + b) * 34u;
+                memcpy(blk, &one_h, 2);
+                for (p = 0; p < 32; ++p) blk[2 + p] = (uint8_t)(int8_t)1;
+            }
+        }
+
+        for (ni_inf = 0; ni_inf < 3; ++ni_inf) {
+            uint32_t nn = inf_ns[ni_inf];
+            /* +Inf */
+            for (p = 0; p < 32; ++p) a[p] = 1.0f;
+            a[0] = INFINITY;
+            if (eosi_scalar_matmul_q8_0(a, bq, cs, 1, nn, 32) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, 1, nn, 32) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] > 0.0f && isinf(cd[j]) && cd[j] > 0.0f)) inf_ok = 0;
+                }
+            }
+            /* -Inf */
+            a[0] = -INFINITY;
+            if (eosi_scalar_matmul_q8_0(a, bq, cs, 1, nn, 32) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, 1, nn, 32) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] < 0.0f && isinf(cd[j]) && cd[j] < 0.0f)) inf_ok = 0;
+                }
+            }
+            /* +Inf + -Inf -> NaN */
+            a[0] = INFINITY;
+            a[1] = -INFINITY;
+            if (eosi_scalar_matmul_q8_0(a, bq, cs, 1, nn, 32) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, 1, nn, 32) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                }
+            }
+            /* +Inf * 0 weight -> NaN */
+            a[0] = INFINITY;
+            a[1] = 1.0f;
+            for (j = 0; j < nn; ++j) bq[(size_t)j * 34u + 2u] = 0u;
+            if (eosi_scalar_matmul_q8_0(a, bq, cs, 1, nn, 32) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, 1, nn, 32) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                }
+            }
+            for (j = 0; j < nn; ++j) bq[(size_t)j * 34u + 2u] = 1u;
+        }
+
+        /* Multi-tile (k=2112 > 2048), m=2: row 0 finite, row 1 has +Inf in tile 1. */
+        for (p = 0; p < 2u * 2112u; ++p) a[p] = 0.5f;
+        a[2112u + 2080u] = INFINITY;
+        if (eosi_scalar_matmul_q8_0(a, bq, cs, 2, 5, 2112) != EOS_OK ||
+            eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, 2, 5, 2112) != EOS_OK) {
+            inf_ok = 0;
+        } else {
+            for (j = 0; j < 5; ++j) {
+                if (!approx_rel_eq(cd[j], cs[j], 5e-3f, 1e-3f)) inf_ok = 0;
+                if (!(isinf(cd[5 + j]) && cd[5 + j] > 0.0f)) inf_ok = 0;
+            }
+        }
+        CHECK(inf_ok, "neon matmul_q8_0 +/-Inf activation parity at n=3 vs n=4,5 and multi-tile");
+    }
+
     free(a);
     free(bq);
 }
@@ -1907,6 +1988,105 @@ static void test_neon_q4_k_int8_and_tiled_parity(void) {
                  "neon matmul_q4_k_int8 OK on NaN activation");
         for (idx = 0; idx < 5; ++idx) if (!isnan(ci[idx])) nan_ok = 0;
         CHECK(nan_ok, "neon matmul_q4_k_int8 propagates NaN activation across all cols");
+    }
+
+    /* +/-Inf activation parity across n=3 (exact f32) vs n=4,5 (int8 path)
+     * vs scalar oracle, including +Inf/-Inf cancellation, Inf*0, and
+     * multi-tile fallback on row 1 of m=2. */
+    {
+        static const uint32_t inf_ns[3] = { 3, 4, 5 };
+        eosi_f16_t dh = eosi_f32_to_f16(1.0f);
+        eosi_f16_t dmh = eosi_f32_to_f16(0.5f);
+        uint8_t sc[8], mn[8], scales12[12];
+        uint32_t j, b, p, ni_inf;
+        int inf_ok = 1;
+
+        for (p = 0; p < 8; ++p) { sc[p] = 1u; mn[p] = 1u; }
+        pack_q4k_scales(sc, mn, scales12);
+        for (j = 0; j < 5; ++j) {
+            for (b = 0; b < max_blocks; ++b) {
+                uint8_t *blk = bq + ((size_t)j * max_blocks + b) * 144u;
+                memcpy(blk,      &dh,       2);
+                memcpy(blk +  2, &dmh,      2);
+                memcpy(blk +  4, scales12, 12);
+                /* Low & high nibbles = 2 -> w = 1.0*1*2 - 0.5*1 = +1.5f. */
+                memset(blk + 16, 0x22, 128);
+            }
+        }
+
+        for (ni_inf = 0; ni_inf < 3; ++ni_inf) {
+            uint32_t nn = inf_ns[ni_inf];
+            /* +Inf */
+            for (p = 0; p < 256; ++p) a[p] = 1.0f;
+            a[0] = INFINITY;
+            if (eosi_scalar_matmul_q4_k(a, bq, cs, 1, nn, 256) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, 1, nn, 256) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] > 0.0f && isinf(cd[j]) && cd[j] > 0.0f)) inf_ok = 0;
+                }
+            }
+            /* -Inf */
+            a[0] = -INFINITY;
+            if (eosi_scalar_matmul_q4_k(a, bq, cs, 1, nn, 256) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, 1, nn, 256) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] < 0.0f && isinf(cd[j]) && cd[j] < 0.0f)) inf_ok = 0;
+                }
+            }
+            /* +Inf + -Inf -> NaN */
+            a[0] = INFINITY;
+            a[1] = -INFINITY;
+            if (eosi_scalar_matmul_q4_k(a, bq, cs, 1, nn, 256) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, 1, nn, 256) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                }
+            }
+            /* +Inf * 0 weight (d=0.5, dmin=0.5, q0=1 -> w0=0.0f) -> NaN */
+            {
+                eosi_f16_t half_h = eosi_f32_to_f16(0.5f);
+                a[0] = INFINITY;
+                a[1] = 1.0f;
+                for (j = 0; j < nn; ++j) {
+                    uint8_t *blk = bq + (size_t)j * 144u;
+                    memcpy(blk, &half_h, 2);
+                    blk[16] = 0x21u; /* low nibble = 1 -> 0.5*1 - 0.5*1 = 0.0f */
+                }
+                if (eosi_scalar_matmul_q4_k(a, bq, cs, 1, nn, 256) != EOS_OK ||
+                    eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, 1, nn, 256) != EOS_OK) {
+                    inf_ok = 0;
+                } else {
+                    for (j = 0; j < nn; ++j) {
+                        if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                    }
+                }
+                for (j = 0; j < nn; ++j) {
+                    uint8_t *blk = bq + (size_t)j * 144u;
+                    memcpy(blk, &dh, 2);
+                    blk[16] = 0x22u;
+                }
+            }
+        }
+
+        /* Multi-tile (k=2304 > 2048), m=2: row 0 finite, row 1 has +Inf in tile 1. */
+        for (p = 0; p < 2u * 2304u; ++p) a[p] = 0.5f;
+        a[2304u + 2100u] = INFINITY;
+        if (eosi_scalar_matmul_q4_k(a, bq, cs, 2, 5, 2304) != EOS_OK ||
+            eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, 2, 5, 2304) != EOS_OK) {
+            inf_ok = 0;
+        } else {
+            for (j = 0; j < 5; ++j) {
+                if (!approx_rel_eq(cd[j], cs[j], 5e-3f, 1e-3f)) inf_ok = 0;
+                if (!(isinf(cd[5 + j]) && cd[5 + j] > 0.0f)) inf_ok = 0;
+            }
+        }
+        CHECK(inf_ok, "neon matmul_q4_k +/-Inf activation parity at n=3 vs n=4,5 and multi-tile");
     }
 
     free(a);
@@ -2074,6 +2254,90 @@ static void test_neon_q1_58_parity(void) {
         CHECK(nan_ok, "neon matmul_q1_58_int8 propagates NaN activation across all cols");
     }
 
+    /* +/-Inf activation parity across n=3 (exact f32) vs n=4,5 (int8 path)
+     * vs scalar oracle, including +Inf/-Inf cancellation, Inf*0, and
+     * multi-tile fallback on row 1 of m=2. */
+    {
+        static const uint32_t inf_ns[3] = { 3, 4, 5 };
+        eosi_f16_t one_h = eosi_f32_to_f16(1.0f);
+        uint16_t nz = 0;
+        uint32_t j, b, p, ni_inf;
+        int inf_ok = 1;
+
+        for (j = 0; j < 5; ++j) {
+            for (b = 0; b < max_blocks; ++b) {
+                uint8_t *blk = bq + ((size_t)j * max_blocks + b) * 36u;
+                memcpy(blk,     &one_h, 2);
+                memcpy(blk + 2, &nz,    2);
+                /* 242 = all five trits equal +1. */
+                memset(blk + 4, 242, 32);
+            }
+        }
+
+        for (ni_inf = 0; ni_inf < 3; ++ni_inf) {
+            uint32_t nn = inf_ns[ni_inf];
+            /* +Inf */
+            for (p = 0; p < 160; ++p) a[p] = 1.0f;
+            a[0] = INFINITY;
+            if (eosi_scalar_matmul_q1_58(a, bq, cs, 1, nn, 160) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, 1, nn, 160) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] > 0.0f && isinf(cd[j]) && cd[j] > 0.0f)) inf_ok = 0;
+                }
+            }
+            /* -Inf */
+            a[0] = -INFINITY;
+            if (eosi_scalar_matmul_q1_58(a, bq, cs, 1, nn, 160) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, 1, nn, 160) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!(isinf(cs[j]) && cs[j] < 0.0f && isinf(cd[j]) && cd[j] < 0.0f)) inf_ok = 0;
+                }
+            }
+            /* +Inf + -Inf -> NaN */
+            a[0] = INFINITY;
+            a[1] = -INFINITY;
+            if (eosi_scalar_matmul_q1_58(a, bq, cs, 1, nn, 160) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, 1, nn, 160) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                }
+            }
+            /* +Inf * 0 trit (241 = trit0=0, trits1..4=+1) -> NaN */
+            a[0] = INFINITY;
+            a[1] = 1.0f;
+            for (j = 0; j < nn; ++j) bq[(size_t)j * 36u + 4u] = 241u;
+            if (eosi_scalar_matmul_q1_58(a, bq, cs, 1, nn, 160) != EOS_OK ||
+                eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, 1, nn, 160) != EOS_OK) {
+                inf_ok = 0;
+            } else {
+                for (j = 0; j < nn; ++j) {
+                    if (!isnan(cs[j]) || !isnan(cd[j])) inf_ok = 0;
+                }
+            }
+            for (j = 0; j < nn; ++j) bq[(size_t)j * 36u + 4u] = 242u;
+        }
+
+        /* Multi-tile (k=2080 > 1920), m=2: row 0 finite, row 1 has +Inf in tile 1. */
+        for (p = 0; p < 2u * 2080u; ++p) a[p] = 0.5f;
+        a[2080u + 1950u] = INFINITY;
+        if (eosi_scalar_matmul_q1_58(a, bq, cs, 2, 5, 2080) != EOS_OK ||
+            eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, 2, 5, 2080) != EOS_OK) {
+            inf_ok = 0;
+        } else {
+            for (j = 0; j < 5; ++j) {
+                if (!approx_rel_eq(cd[j], cs[j], 5e-3f, 1e-3f)) inf_ok = 0;
+                if (!(isinf(cd[5 + j]) && cd[5 + j] > 0.0f)) inf_ok = 0;
+            }
+        }
+        CHECK(inf_ok, "neon matmul_q1_58 +/-Inf activation parity at n=3 vs n=4,5 and multi-tile");
+    }
+
     free(a);
     free(bq);
 }
@@ -2190,12 +2454,38 @@ static void test_neon_softmax_parity(void) {
         }
         CHECK(extreme_ok, "neon softmax matches scalar on extreme +/-1000 inputs");
     }
+
+    /* Permutation-invariant NaN propagation across SIMD lanes and scalar tail. */
+    {
+        float r_head[5], r_tail[5], r_small[3];
+        int idx, nan_ok = 1;
+
+        r_head[0] = nanf(""); r_head[1] = 1.0f; r_head[2] = 2.0f;
+        r_head[3] = 3.0f;     r_head[4] = 4.0f;
+
+        r_tail[0] = 1.0f; r_tail[1] = 2.0f; r_tail[2] = 3.0f;
+        r_tail[3] = 4.0f; r_tail[4] = nanf("");
+
+        r_small[0] = 1.0f; r_small[1] = 2.0f; r_small[2] = nanf("");
+
+        CHECK_OK(eosi_neon_softmax(r_head,  1, 5, NULL), "neon softmax NaN head OK");
+        CHECK_OK(eosi_neon_softmax(r_tail,  1, 5, NULL), "neon softmax NaN tail OK");
+        CHECK_OK(eosi_neon_softmax(r_small, 1, 3, NULL), "neon softmax NaN cols=3 OK");
+
+        for (idx = 0; idx < 5; ++idx) {
+            if (!isnan(r_head[idx]) || !isnan(r_tail[idx])) nan_ok = 0;
+        }
+        for (idx = 0; idx < 3; ++idx) {
+            if (!isnan(r_small[idx])) nan_ok = 0;
+        }
+        CHECK(nan_ok, "neon softmax propagates NaN uniformly across SIMD lanes and scalar tail");
+    }
 }
 
 static void test_neon_rope_parity(void) {
     static const uint32_t head_counts[] = { 0, 1, 2, 4, 8 };
     static const uint32_t head_dims[]   = { 2, 4, 6, 8, 10, 14, 16, 64, 128, 130, 260 };
-    static const uint32_t positions[]   = { 0, 1, 37, 2048 };
+    static const uint32_t positions[]   = { 0, 1, 37, 2048, 32767, 100000, 1000000, 16777217 };
     float xs[8 * 260], xn[8 * 260];
     unsigned hi, di, pi;
     int all_ok = 1;
@@ -2224,18 +2514,36 @@ static void test_neon_rope_parity(void) {
                     all_ok = 0;
                     continue;
                 }
-                {
-                    /* Scalar uses float32 powf (1 ULP ~ 6e-8), whose phase delta vs
-                     * double recurrence scales linearly with pos * |x|. */
-                    float tol = 2e-5f + 5e-7f * (float)pos * 5.0f;
-                    for (idx = 0; idx < nh * hd; ++idx) {
-                        if (!approx_eq(xn[idx], xs[idx], tol)) all_ok = 0;
-                    }
+                for (idx = 0; idx < nh * hd; ++idx) {
+                    if (!approx_eq(xn[idx], xs[idx], 2e-6f)) all_ok = 0;
                 }
             }
         }
     }
-    CHECK(all_ok, "neon rope matches scalar across multi-chunk head_dim/heads/pos/base");
+    CHECK(all_ok, "neon rope matches scalar within 2e-6f across head_dim/heads/pos/base");
+
+    /* Explicit large-pos parity (32K, 100K, 1M, 2^24+1) on both bases. */
+    {
+        static const uint32_t large_pos[4] = { 32767u, 100000u, 1000000u, 16777217u };
+        static const float bases[2] = { 10000.0f, 500000.0f };
+        int large_ok = 1;
+        unsigned bi, lpi;
+        for (bi = 0; bi < 2; ++bi) {
+            for (lpi = 0; lpi < 4; ++lpi) {
+                uint32_t idx;
+                for (idx = 0; idx < 128; ++idx) xs[idx] = xn[idx] = 1.0f;
+                if (eosi_scalar_rope(xs, 1, 128, large_pos[lpi], bases[bi]) != EOS_OK ||
+                    eosi_neon_rope(xn, 1, 128, large_pos[lpi], bases[bi]) != EOS_OK) {
+                    large_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < 128; ++idx) {
+                    if (!approx_eq(xn[idx], xs[idx], 2e-6f)) large_ok = 0;
+                }
+            }
+        }
+        CHECK(large_ok, "neon rope matches scalar within 2e-6f at pos=32767/100000/1000000/16777217");
+    }
 }
 
 static void test_neon_silu_gelu_parity(void) {
@@ -2301,6 +2609,32 @@ static void test_neon_silu_gelu_parity(void) {
             if (!isfinite(yn[i]) || !approx_rel_eq(yn[i], ys[i], 1e-5f, 1e-5f)) ext_ok = 0;
         }
         CHECK(ext_ok, "neon silu and gelu match scalar on extreme [-1000, +1000] inputs");
+    }
+
+    /* Non-finite (+/-Inf, NaN) and -0.0f sign parity across SIMD lane 0..3
+     * and scalar tail lane 4 (exercises 32-bit eosi_neon_div_f32 guard too). */
+    {
+        float sp[5];
+        int sp_ok = 1;
+        sp[0] = -INFINITY;
+        sp[1] =  INFINITY;
+        sp[2] =  nanf("");
+        sp[3] = -1000.0f;
+        sp[4] = -INFINITY;
+
+        CHECK_OK(eosi_neon_silu(sp, yn, 5), "neon silu non-finite OK");
+        if (!isnan(yn[0]) || !(isinf(yn[1]) && yn[1] > 0.0f) ||
+            !isnan(yn[2]) || !(yn[3] == 0.0f && signbit(yn[3]) != 0) ||
+            !isnan(yn[4])) {
+            sp_ok = 0;
+        }
+        CHECK_OK(eosi_neon_gelu(sp, yn, 5), "neon gelu non-finite OK");
+        if (!isnan(yn[0]) || !(isinf(yn[1]) && yn[1] > 0.0f) ||
+            !isnan(yn[2]) || !(yn[3] == 0.0f && signbit(yn[3]) != 0) ||
+            !isnan(yn[4])) {
+            sp_ok = 0;
+        }
+        CHECK(sp_ok, "neon silu and gelu preserve NaN, +/-Inf, and -0.0f sign across SIMD/tail");
     }
 }
 #endif

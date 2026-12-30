@@ -82,6 +82,7 @@ eos_status_t eosi_neon_matmul_q4_k_int8(const float *a, const void *b_q4,
             uint32_t  rem = blocks_per_row - b0;
             uint32_t  tb  = (rem < Q4K_TILE_BLOCKS) ? rem : Q4K_TILE_BLOCKS;
             uint32_t  t;
+            int       has_non_finite = 0;
 
             /* Quantize this tile of activations once; reuse across all N cols. */
             for (t = 0; t < tb; ++t) {
@@ -89,10 +90,16 @@ eos_status_t eosi_neon_matmul_q4_k_int8(const float *a, const void *b_q4,
                 uint32_t sub;
                 for (sub = 0; sub < SUB_PER_BLOCK; ++sub) {
                     uint32_t idx = t * SUB_PER_BLOCK + sub;
-                    eosi_neon_quantize_sub32(aa + (size_t)sub * ELEMS_PER_SUB,
-                                             &aq0[idx], &aq1[idx],
-                                             &a_scales[idx], &a_sums[idx]);
+                    has_non_finite |= eosi_neon_quantize_sub32(
+                                          aa + (size_t)sub * ELEMS_PER_SUB,
+                                          &aq0[idx], &aq1[idx],
+                                          &a_scales[idx], &a_sums[idx]);
                 }
+            }
+            if (has_non_finite) {
+                eos_status_t st = eosi_scalar_matmul_q4_k(ar, b_q4, cr, 1, n, k);
+                if (st != EOS_OK) return st;
+                break;
             }
 
             /* Stream 4 weight columns sequentially across the tile. */

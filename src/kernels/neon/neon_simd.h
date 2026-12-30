@@ -12,15 +12,18 @@
 #if EOSLLM_HAVE_KERNEL_NEON
 
 #include <arm_neon.h>
+#include <float.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "../../util/f16.h"
 
+#ifndef EOSI_NEON_AARCH64
 #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
 #define EOSI_NEON_AARCH64 1
 #else
 #define EOSI_NEON_AARCH64 0
+#endif
 #endif
 
 static inline float32x4_t eosi_neon_fma_f32(float32x4_t acc,
@@ -159,12 +162,15 @@ static inline int32x4_t eosi_neon_round_s32(float32x4_t v) {
 
 /* Block-quantize 32 f32 activations into two int8x16_t vectors (values in
  * [-127, +127]), returning the f32 block scale and optionally the exact
- * f32 sum of the 32 raw activations (used by Q4_K min-term subtraction). */
-static inline void eosi_neon_quantize_sub32(const float *aa,
-                                            int8x16_t *out_q0,
-                                            int8x16_t *out_q1,
-                                            float *out_scale,
-                                            float *out_sum_f32) {
+ * f32 sum of the 32 raw activations (used by Q4_K min-term subtraction).
+ * Returns 1 if the block contains +/-Inf (or if out_sum_f32 is requested
+ * and non-finite), signaling callers to fall back to an exact-f32 kernel
+ * for IEEE-exact Inf * 0 and (+Inf) + (-Inf) semantics; 0 otherwise. */
+static inline int eosi_neon_quantize_sub32(const float *aa,
+                                           int8x16_t *out_q0,
+                                           int8x16_t *out_q1,
+                                           float *out_scale,
+                                           float *out_sum_f32) {
     float32x4_t va0 = vld1q_f32(aa +  0);
     float32x4_t va1 = vld1q_f32(aa +  4);
     float32x4_t va2 = vld1q_f32(aa +  8);
@@ -182,23 +188,41 @@ static inline void eosi_neon_quantize_sub32(const float *aa,
         vmaxq_f32(vmaxq_f32(m01, m23), vmaxq_f32(m45, m67)));
 
     float scale, inv_scale;
-    /* Guard against subnormal max_abs whose reciprocal would overflow f32,
-     * while propagating NaN into scale instead of silently zeroing the block. */
-    if (max_abs > 1e-35f) {
-        scale     = max_abs / 127.0f;
-        inv_scale = 127.0f / max_abs;
-    } else {
-        scale     = (max_abs == max_abs) ? 0.0f : max_abs;
-        inv_scale = 0.0f;
-    }
+    int non_finite_sum = 0;
 
     if (out_sum_f32 != NULL) {
         float32x4_t s01 = vaddq_f32(va0, va1);
         float32x4_t s23 = vaddq_f32(va2, va3);
         float32x4_t s45 = vaddq_f32(va4, va5);
         float32x4_t s67 = vaddq_f32(va6, va7);
-        *out_sum_f32 = eosi_neon_hsum_f32(
+        float sum = eosi_neon_hsum_f32(
             vaddq_f32(vaddq_f32(s01, s23), vaddq_f32(s45, s67)));
+        *out_sum_f32 = sum;
+        if (!(sum >= -FLT_MAX && sum <= FLT_MAX)) {
+            non_finite_sum = 1;
+        }
+    }
+
+    /* Guard against subnormal max_abs whose reciprocal would overflow f32,
+     * route +/-Inf to a cold path, and propagate NaN into scale instead of
+     * silently zeroing the block. */
+    if (max_abs > 1e-35f && max_abs <= FLT_MAX) {
+        scale     = max_abs / 127.0f;
+        inv_scale = 127.0f / max_abs;
+    } else if (max_abs > FLT_MAX) {
+        int8_t qbuf[32];
+        int p;
+        for (p = 0; p < 32; ++p) {
+            qbuf[p] = (int8_t)((aa[p] > FLT_MAX) ? 127
+                             : ((aa[p] < -FLT_MAX) ? -127 : 0));
+        }
+        *out_q0    = vld1q_s8(qbuf);
+        *out_q1    = vld1q_s8(qbuf + 16);
+        *out_scale = max_abs;
+        return 1;
+    } else {
+        scale     = (max_abs == max_abs) ? 0.0f : max_abs;
+        inv_scale = 0.0f;
     }
 
     {
@@ -221,6 +245,7 @@ static inline void eosi_neon_quantize_sub32(const float *aa,
         *out_q1    = vcombine_s8(vqmovn_s16(p16_2), vqmovn_s16(p16_3));
         *out_scale = scale;
     }
+    return non_finite_sum;
 }
 
 /* Vectorized expf(x) using Cody-Waite range reduction, a degree-6 Taylor
@@ -287,7 +312,8 @@ static inline float32x4_t eosi_neon_div_f32(float32x4_t num,
     float32x4_t r = vrecpeq_f32(safe_den);
     r = vmulq_f32(vrecpsq_f32(safe_den, r), r);
     r = vmulq_f32(vrecpsq_f32(safe_den, r), r);
-    return vbslq_f32(huge, vdupq_n_f32(0.0f), vmulq_f32(num, r));
+    r = vbslq_f32(huge, vdupq_n_f32(0.0f), r);
+    return vmulq_f32(num, r);
 #endif
 }
 

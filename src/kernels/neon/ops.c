@@ -146,7 +146,7 @@ eos_status_t eosi_neon_softmax(float *x, uint32_t rows, uint32_t cols,
             maxv = eosi_neon_hmax_f32(vmaxq_f32(vmaxq_f32(m0, m1),
                                                 vmaxq_f32(m2, m3)));
             for (j = uvalid4; j < uvalid; ++j) {
-                if (xr[j] > maxv) maxv = xr[j];
+                if (xr[j] > maxv || xr[j] != xr[j]) maxv = xr[j];
             }
         }
 
@@ -218,21 +218,17 @@ eos_status_t eosi_neon_softmax(float *x, uint32_t rows, uint32_t cols,
 eos_status_t eosi_neon_rope(float *x, uint32_t n_heads, uint32_t head_dim,
                             uint32_t pos, float base) {
     uint32_t i0;
-    double step_d = 0.0;
-    int use_recurrence = (base > 0.0f && isfinite(base));
 
     if (x == NULL) return EOS_E_INVALID_ARG;
     if ((head_dim & 1u) != 0) return EOS_E_INVALID_ARG;
     if (head_dim == 0) return EOS_E_INVALID_ARG;
     if (n_heads == 0) return EOS_OK;
 
-    if (use_recurrence) {
-        step_d = pow((double)base, -2.0 / (double)head_dim);
-    }
-
     /* Process head_dim in chunks of up to 64 pairs (128 floats) using
      * 512 bytes of stack for cos/sin, eliminating (n_heads - 1) redundant
-     * trig evaluations while keeping per-head loads/stores contiguous. */
+     * trig evaluations while keeping per-head loads/stores contiguous.
+     * Compute theta directly with float32 powf to match eosi_scalar_rope
+     * to ~1 ULP across all uint32_t positions. */
     for (i0 = 0; i0 < head_dim; i0 += ROPE_CHUNK_ELEMS) {
         float cos_buf[ROPE_CHUNK_PAIRS];
         float sin_buf[ROPE_CHUNK_PAIRS];
@@ -241,24 +237,12 @@ eos_status_t eosi_neon_rope(float *x, uint32_t n_heads, uint32_t head_dim,
         uint32_t n_pairs = chunk >> 1;
         uint32_t p, h;
 
-        if (use_recurrence) {
-            double inv_freq = (i0 == 0)
-                ? 1.0
-                : pow((double)base, -(double)i0 / (double)head_dim);
-            for (p = 0; p < n_pairs; ++p) {
-                float theta = (float)((double)pos * inv_freq);
-                cos_buf[p] = cosf(theta);
-                sin_buf[p] = sinf(theta);
-                inv_freq *= step_d;
-            }
-        } else {
-            for (p = 0; p < n_pairs; ++p) {
-                uint32_t idx = i0 + (p << 1);
-                float exponent = -((float)idx) / (float)head_dim;
-                float theta = (float)pos * powf(base, exponent);
-                cos_buf[p] = cosf(theta);
-                sin_buf[p] = sinf(theta);
-            }
+        for (p = 0; p < n_pairs; ++p) {
+            uint32_t idx = i0 + (p << 1);
+            float exponent = -((float)idx) / (float)head_dim;
+            float theta = (float)pos * powf(base, exponent);
+            cos_buf[p] = cosf(theta);
+            sin_buf[p] = sinf(theta);
         }
 
         for (h = 0; h < n_heads; ++h) {

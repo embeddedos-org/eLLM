@@ -188,10 +188,17 @@ eos_status_t eosi_neon_matmul_q8_0_int8(const float *a, const void *b_q8,
             uint32_t  rem = blocks_per_row - b0;
             uint32_t  tb  = (rem < Q8_TILE_BLOCKS) ? rem : Q8_TILE_BLOCKS;
             uint32_t  t;
+            int       has_inf = 0;
 
             for (t = 0; t < tb; ++t) {
-                eosi_neon_quantize_sub32(ar + (size_t)(b0 + t) * Q8_BLOCK_ELEMS,
-                                         &aq0[t], &aq1[t], &a_scales[t], NULL);
+                has_inf |= eosi_neon_quantize_sub32(
+                               ar + (size_t)(b0 + t) * Q8_BLOCK_ELEMS,
+                               &aq0[t], &aq1[t], &a_scales[t], NULL);
+            }
+            if (has_inf) {
+                eos_status_t st = eosi_neon_matmul_q8_0(ar, b_q8, cr, 1, n, k);
+                if (st != EOS_OK) return st;
+                break;
             }
 
             /* 4-column sequential weight streaming with SDOT / ARMv8 dot. */

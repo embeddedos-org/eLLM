@@ -17,6 +17,7 @@
  *      when __ARM_FEATURE_DOTPROD is present, baseline ARMv8 fallback
  *      otherwise). Delegates n < 4 to eosi_neon_matmul_q1_58.
  */
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -249,18 +250,22 @@ static const int8_t k_q2_t4[32] = {
 #endif
 
 /* Quantize 80 floats into 5 stride-5 deinterleaved int8x16_t vectors:
- * aq[t][byte] = round(aa[byte * 5 + t] / scale), for byte in 0..15, t in 0..4. */
-static inline void q158_quantize_80_deinterleaved(const float *aa,
-                                                  int8x16_t aq[5],
-                                                  float *out_scale) {
+ * aq[t][byte] = round(aa[byte * 5 + t] / scale), for byte in 0..15, t in 0..4.
+ * Returns 1 if the block contains +/-Inf (caller should fall back to
+ * eosi_neon_matmul_q1_58 for IEEE-exact Inf * 0 / (+Inf)+(-Inf) semantics),
+ * 0 otherwise. */
+static inline int q158_quantize_80_deinterleaved(const float *aa,
+                                                 int8x16_t aq[5],
+                                                 float *out_scale) {
     float32x4_t m0 = vdupq_n_f32(0.0f);
     float32x4_t m1 = vdupq_n_f32(0.0f);
     float32x4_t m2 = vdupq_n_f32(0.0f);
     float32x4_t m3 = vdupq_n_f32(0.0f);
     int8_t tmp[80];
     int8_t d0[16], d1[16], d2[16], d3[16], d4[16];
-    float max_abs, scale, inv_scale;
+    float max_abs, scale, inv_scale = 0.0f;
     int idx, b;
+    int has_inf = 0;
 
     for (idx = 0; idx < 80; idx += 16) {
         m0 = vmaxq_f32(m0, vabsq_f32(vld1q_f32(aa + idx +  0)));
@@ -270,15 +275,22 @@ static inline void q158_quantize_80_deinterleaved(const float *aa,
     }
     max_abs = eosi_neon_hmax_f32(vmaxq_f32(vmaxq_f32(m0, m1),
                                            vmaxq_f32(m2, m3)));
-    if (max_abs > 1e-35f) {
+    if (max_abs > 1e-35f && max_abs <= FLT_MAX) {
         scale     = max_abs / 127.0f;
         inv_scale = 127.0f / max_abs;
+    } else if (max_abs > FLT_MAX) {
+        for (idx = 0; idx < 80; ++idx) {
+            tmp[idx] = (int8_t)((aa[idx] > FLT_MAX) ? 127
+                              : ((aa[idx] < -FLT_MAX) ? -127 : 0));
+        }
+        scale   = max_abs;
+        has_inf = 1;
     } else {
         scale     = (max_abs == max_abs) ? 0.0f : max_abs;
         inv_scale = 0.0f;
     }
 
-    {
+    if (!has_inf) {
         float32x4_t vinv = vdupq_n_f32(inv_scale);
         for (idx = 0; idx < 80; idx += 16) {
             int32x4_t q0 = eosi_neon_round_s32(vmulq_f32(vld1q_f32(aa + idx +  0), vinv));
@@ -304,6 +316,7 @@ static inline void q158_quantize_80_deinterleaved(const float *aa,
     aq[3] = vld1q_s8(d3);
     aq[4] = vld1q_s8(d4);
     *out_scale = scale;
+    return has_inf;
 }
 
 /* Exact unsigned division by 3 for 16 bytes in [0, 255]: (x * 171) >> 9. */
@@ -409,11 +422,17 @@ eos_status_t eosi_neon_matmul_q1_58_int8(const float *a, const void *b_q,
             uint32_t  rem = blocks_per_row - b0;
             uint32_t  tb  = (rem < Q158_TILE_BLOCKS) ? rem : Q158_TILE_BLOCKS;
             uint32_t  t;
+            int       has_inf = 0;
 
             for (t = 0; t < tb; ++t) {
                 const float *aa = ar + (size_t)(b0 + t) * Q158_BLOCK_ELEMS;
-                q158_quantize_80_deinterleaved(aa,      aq_lo[t], &sc_lo[t]);
-                q158_quantize_80_deinterleaved(aa + 80, aq_hi[t], &sc_hi[t]);
+                has_inf |= q158_quantize_80_deinterleaved(aa,      aq_lo[t], &sc_lo[t]);
+                has_inf |= q158_quantize_80_deinterleaved(aa + 80, aq_hi[t], &sc_hi[t]);
+            }
+            if (has_inf) {
+                eos_status_t st = eosi_neon_matmul_q1_58(ar, b_q, cr, 1, n, k);
+                if (st != EOS_OK) return st;
+                break;
             }
 
             /* 4-column sequential weight streaming with pure-NEON trit decode. */
