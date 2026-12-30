@@ -21,15 +21,20 @@ eos_status_t eosi_scalar_rope(float *x, uint32_t n_heads, uint32_t head_dim,
     if ((head_dim & 1u) != 0) return EOS_E_INVALID_ARG;
     if (head_dim == 0) return EOS_E_INVALID_ARG;
 
-    for (h = 0; h < n_heads; ++h) {
-        float *xh = x + (size_t)h * head_dim;
-        for (i = 0; i + 1 < head_dim; i += 2) {
-            const float exponent = -((float)i) / (float)head_dim;
-            const float theta    = (float)pos * powf(base, exponent);
-            const float c        = cosf(theta);
-            const float s        = sinf(theta);
-            const float a        = xh[i];
-            const float b        = xh[i + 1];
+    if (n_heads == 0) return EOS_OK;
+
+    /* Angle theta depends only on (pos, i, head_dim, base), not on the
+     * head index; hoist powf/cosf/sinf out of the head loop so each
+     * pair's rotation is computed once across all heads. */
+    for (i = 0; i + 1 < head_dim; i += 2) {
+        const float exponent = -((float)i) / (float)head_dim;
+        const float theta    = (float)pos * powf(base, exponent);
+        const float c        = cosf(theta);
+        const float s        = sinf(theta);
+        for (h = 0; h < n_heads; ++h) {
+            float *xh = x + (size_t)h * head_dim;
+            const float a = xh[i];
+            const float b = xh[i + 1];
             xh[i]     = a * c - b * s;
             xh[i + 1] = a * s + b * c;
         }

@@ -26,11 +26,27 @@ The int8 path delivers **+37%–+90%** throughput vs the f32-dequant
 path on production shapes (n≥8, k up to 4096) on Threadripper-class
 x86; `make bench-diff` re-evaluates this on every PR.
 
+### ARM NEON quantized matmul paths
+
+The ARM NEON backend mirrors the dual-path architecture across `q4_k`,
+`q8_0`, and `q1_58`, using hardware `vdotq_s32` when
+`__ARM_FEATURE_DOTPROD` is available and a baseline ARMv8-A
+`vmull_s8` + `vpadalq_s16` fallback otherwise:
+
+| Function                       | Tolerance vs scalar | Notes |
+|--------------------------------|---------------------|-------|
+| `eosi_neon_matmul_q4_k`        | 1e-4 absolute       | Factored f32 dequant + 4-column tiling. |
+| `eosi_neon_matmul_q4_k_int8`   | 5e-3 relative       | Stack-tiled activation int8 quant + exact f32 min sums; routed by `eosi_neon_matmul_q` for n≥4 (n<4 delegates to `eosi_neon_matmul_q4_k`). |
+| `eosi_neon_matmul_q8_0`        | 1e-4 absolute       | Exact f32 widening + factored block scale + 4-column tiling. |
+| `eosi_neon_matmul_q8_0_int8`   | 5e-3 relative       | Stack-tiled activation int8 quant + 4-column `dot_s8`; routed for n≥4 (n<4 delegates to `eosi_neon_matmul_q8_0`). |
+| `eosi_neon_matmul_q1_58`       | 1e-4 absolute       | 256-entry 5-trit LUT + exact f32 widening + 4-column tiling. |
+| `eosi_neon_matmul_q1_58_int8`  | 5e-3 relative       | Stride-5 deinterleaved 80-elem activation int8 quant + pure-NEON base-3 trit decode + `dot_s8`; routed for n≥4 (n<4 delegates to `eosi_neon_matmul_q1_58`). |
+
 ## Implemented (Phase 2)
 
 | Scheme | dtype enum     | Block elems | Bytes/block | Status                              |
 |--------|----------------|-------------|-------------|-------------------------------------|
-| q1_58  | `EOS_DT_Q1_58` | 160         | 36          | Full: dequant + quant + scalar matmul. BitNet-style ternary {-1,0,+1}, 5 trits/byte (3⁵=243<256), absmean quant (`scale = mean(\|w\|)`, `threshold = 0.5·scale`). Block = `f16` scale + `u16` n_zeros + 32 packed trit bytes. SIMD matmul is a Phase-2 follow-up (AVX2/NEON `matmul_q` fall back to the scalar kernel); the scalar kernel is the oracle. **Not yet reachable from a model file:** the .eosm and GGUF readers do not accept q1_58 tensors, so "Full" describes the scheme, not an end-to-end path. |
+| q1_58  | `EOS_DT_Q1_58` | 160         | 36          | Full: dequant + quant + scalar & ARM NEON matmul. BitNet-style ternary {-1,0,+1}, 5 trits/byte (3⁵=243<256), absmean quant (`scale = mean(\|w\|)`, `threshold = 0.5·scale`). Block = `f16` scale + `u16` n_zeros + 32 packed trit bytes. AVX2 `matmul_q` still falls back to the scalar oracle. **Not yet reachable from a model file:** the .eosm and GGUF readers do not accept q1_58 tensors, so "Full" describes the scheme, not an end-to-end path. |
 
 ## Scaffolded (Phase 2 follow-ups)
 
