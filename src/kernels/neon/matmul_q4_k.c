@@ -1,19 +1,16 @@
 /*
- * src/kernels/neon/matmul_q4_k.c — ARM NEON fused dequant + dot for
- * GGUF-compatible Q4_K super-blocks. Structural mirror of
- * src/kernels/avx2/matmul_q4_k.c — see that file for the per-block
- * layout and overall strategy.
+ * src/kernels/neon/matmul_q4_k.c — ARM NEON exact-f32 factored dequant +
+ * dot for GGUF-compatible Q4_K super-blocks, plus the NEON matmul_q
+ * dispatcher.
  *
- * NEON is 128-bit (4 x f32 per vector), so we process 8 nibbles per
- * inner step using two 4-wide accumulator updates. The dequant
- * formula y = d * nibble - m is computed as
- *     vsubq_f32(vmulq_f32(d_v, x_v), m_v)
- * which is intentionally NOT fused — `vfmsq_f32(acc, a, b)` computes
- * `acc - a*b`, the wrong sign for our case. The FMA on the outer
- * accumulator (`acc += a*w`) does use vmlaq_f32.
+ * Per-sub-block factoring identity (32 elements):
+ *   sum_l a[l] * (d * sc * q[l] - dmin * m)
+ *     = (d * sc) * sum_l (a[l] * q[l]) - (dmin * m) * sum_l a[l]
  *
- * Build only when EOSLLM_HAVE_KERNEL_NEON=1. Tested via the parity
- * harness in tests/unit/test_runner.c (gated on the same flag).
+ * Factoring d and m out of the 32-element inner loop eliminates 16 vector
+ * mul/sub ops per sub-block, processes 16 nibble bytes per load, and
+ * tiles 4 output columns at once to reuse activation loads and sub-block
+ * activation sums while maintaining exact f32 parity (~1e-4) with scalar.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -26,10 +23,10 @@
 
 #if EOSLLM_HAVE_KERNEL_NEON
 
-#include <arm_neon.h>
+#include "neon_simd.h"
 
-#define BLOCK_ELEMS 256
-#define BLOCK_BYTES 144
+#define BLOCK_ELEMS 256u
+#define BLOCK_BYTES 144u
 
 static inline void get_scale_min(int j, const uint8_t *q,
                                  uint8_t *out_d, uint8_t *out_m) {
@@ -42,42 +39,142 @@ static inline void get_scale_min(int j, const uint8_t *q,
     }
 }
 
-/* Dequant 8 nibbles (already extracted into 8 x u8) into two
- * 4-lane f32 vectors via uint16x8 → split → uint32x4 → f32. */
-static inline void dequant8(uint8x8_t nibbles, float32x4_t d_v, float32x4_t m_v,
-                            float32x4_t *out_lo, float32x4_t *out_hi) {
-    uint16x8_t u16 = vmovl_u8(nibbles);
-    uint32x4_t lo  = vmovl_u16(vget_low_u16(u16));
-    uint32x4_t hi  = vmovl_u16(vget_high_u16(u16));
-    float32x4_t fl = vcvtq_f32_u32(lo);
-    float32x4_t fh = vcvtq_f32_u32(hi);
-    *out_lo = vsubq_f32(vmulq_f32(d_v, fl), m_v);
-    *out_hi = vsubq_f32(vmulq_f32(d_v, fh), m_v);
+/* Dot 16 unsigned nibbles (in uint8x16_t) against 4 f32 activation
+ * vectors using two independent accumulators. */
+static inline void dot16_u8_f32(uint8x16_t nibbles,
+                                float32x4_t a0, float32x4_t a1,
+                                float32x4_t a2, float32x4_t a3,
+                                float32x4_t *acc0, float32x4_t *acc1) {
+    uint16x8_t u16_lo = vmovl_u8(vget_low_u8(nibbles));
+    uint16x8_t u16_hi = vmovl_u8(vget_high_u8(nibbles));
+    float32x4_t f0 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16_lo)));
+    float32x4_t f1 = vcvtq_f32_u32(vmovl_u16(vget_high_u16(u16_lo)));
+    float32x4_t f2 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16_hi)));
+    float32x4_t f3 = vcvtq_f32_u32(vmovl_u16(vget_high_u16(u16_hi)));
+    *acc0 = eosi_neon_fma_f32(*acc0, a0, f0);
+    *acc1 = eosi_neon_fma_f32(*acc1, a1, f1);
+    *acc0 = eosi_neon_fma_f32(*acc0, a2, f2);
+    *acc1 = eosi_neon_fma_f32(*acc1, a3, f3);
 }
 
 eos_status_t eosi_neon_matmul_q4_k(const float *a, const void *b_q4,
                                    float *c,
                                    uint32_t m, uint32_t n, uint32_t k) {
     const uint8_t *b_bytes = (const uint8_t *)b_q4;
-    const uint8x8_t mask_low = vdup_n_u8(0x0Fu);
+    const uint8x16_t mask_low = vdupq_n_u8(0x0Fu);
     uint32_t blocks_per_row;
+    size_t row_stride;
     uint32_t i, j;
 
     if (a == NULL || b_q4 == NULL || c == NULL) return EOS_E_INVALID_ARG;
     if ((k % BLOCK_ELEMS) != 0) return EOS_E_INVALID_ARG;
     blocks_per_row = k / BLOCK_ELEMS;
+    row_stride = (size_t)blocks_per_row * BLOCK_BYTES;
 
     for (i = 0; i < m; ++i) {
         const float *ar = a + (size_t)i * k;
-        for (j = 0; j < n; ++j) {
-            const uint8_t *br = b_bytes
-                              + (size_t)j * blocks_per_row * BLOCK_BYTES;
-            float32x4_t acc = vdupq_n_f32(0.0f);
+        float       *cr = c + (size_t)i * n;
+
+        /* 4-column tiled path: reuse activation loads and sums across 4 columns. */
+        for (j = 0; j + 3 < n; j += 4) {
+            const uint8_t *br0 = b_bytes + (size_t)(j + 0) * row_stride;
+            const uint8_t *br1 = b_bytes + (size_t)(j + 1) * row_stride;
+            const uint8_t *br2 = b_bytes + (size_t)(j + 2) * row_stride;
+            const uint8_t *br3 = b_bytes + (size_t)(j + 3) * row_stride;
+            float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            uint32_t b;
+
+            for (b = 0; b < blocks_per_row; ++b) {
+                const uint8_t *brs[4];
+                eosi_f16_t dh[4], dmh[4];
+                float dv[4], dmv[4];
+                const uint8_t *qs[4];
+                const uint8_t *sc_ptr[4];
+                const float *aa = ar + (size_t)b * BLOCK_ELEMS;
+                int sub;
+
+                brs[0] = br0; brs[1] = br1; brs[2] = br2; brs[3] = br3;
+                br0 += BLOCK_BYTES; br1 += BLOCK_BYTES;
+                br2 += BLOCK_BYTES; br3 += BLOCK_BYTES;
+
+                {
+                    int col;
+                    for (col = 0; col < 4; ++col) {
+                        memcpy(&dh[col],  brs[col],     2);
+                        memcpy(&dmh[col], brs[col] + 2, 2);
+                        sc_ptr[col] = brs[col] + 4;
+                        qs[col]     = brs[col] + 16;
+                    }
+                    vst1q_f32(dv,  eosi_neon_f16x4_to_f32(dh[0],  dh[1],  dh[2],  dh[3]));
+                    vst1q_f32(dmv, eosi_neon_f16x4_to_f32(dmh[0], dmh[1], dmh[2], dmh[3]));
+                }
+
+                for (sub = 0; sub < 8; sub += 2) {
+                    const float *a_lo = aa + (size_t)sub * 32u;
+                    const float *a_hi = aa + (size_t)(sub + 1) * 32u;
+                    float32x4_t al0 = vld1q_f32(a_lo +  0);
+                    float32x4_t al1 = vld1q_f32(a_lo +  4);
+                    float32x4_t al2 = vld1q_f32(a_lo +  8);
+                    float32x4_t al3 = vld1q_f32(a_lo + 12);
+                    float32x4_t al4 = vld1q_f32(a_lo + 16);
+                    float32x4_t al5 = vld1q_f32(a_lo + 20);
+                    float32x4_t al6 = vld1q_f32(a_lo + 24);
+                    float32x4_t al7 = vld1q_f32(a_lo + 28);
+                    float32x4_t ah0 = vld1q_f32(a_hi +  0);
+                    float32x4_t ah1 = vld1q_f32(a_hi +  4);
+                    float32x4_t ah2 = vld1q_f32(a_hi +  8);
+                    float32x4_t ah3 = vld1q_f32(a_hi + 12);
+                    float32x4_t ah4 = vld1q_f32(a_hi + 16);
+                    float32x4_t ah5 = vld1q_f32(a_hi + 20);
+                    float32x4_t ah6 = vld1q_f32(a_hi + 24);
+                    float32x4_t ah7 = vld1q_f32(a_hi + 28);
+                    float sum_a_lo = eosi_neon_hsum_f32(
+                        vaddq_f32(vaddq_f32(vaddq_f32(al0, al1), vaddq_f32(al2, al3)),
+                                  vaddq_f32(vaddq_f32(al4, al5), vaddq_f32(al6, al7))));
+                    float sum_a_hi = eosi_neon_hsum_f32(
+                        vaddq_f32(vaddq_f32(vaddq_f32(ah0, ah1), vaddq_f32(ah2, ah3)),
+                                  vaddq_f32(vaddq_f32(ah4, ah5), vaddq_f32(ah6, ah7))));
+                    int col;
+
+                    for (col = 0; col < 4; ++col) {
+                        uint8_t sc_lo, m_lo, sc_hi, m_hi;
+                        uint8x16_t q0 = vld1q_u8(qs[col]);
+                        uint8x16_t q1 = vld1q_u8(qs[col] + 16);
+                        float32x4_t ql0 = vdupq_n_f32(0.0f), ql1 = vdupq_n_f32(0.0f);
+                        float32x4_t qh0 = vdupq_n_f32(0.0f), qh1 = vdupq_n_f32(0.0f);
+
+                        get_scale_min(sub,     sc_ptr[col], &sc_lo, &m_lo);
+                        get_scale_min(sub + 1, sc_ptr[col], &sc_hi, &m_hi);
+
+                        dot16_u8_f32(vandq_u8(q0, mask_low), al0, al1, al2, al3, &ql0, &ql1);
+                        dot16_u8_f32(vandq_u8(q1, mask_low), al4, al5, al6, al7, &ql0, &ql1);
+                        dot16_u8_f32(vshrq_n_u8(q0, 4),      ah0, ah1, ah2, ah3, &qh0, &qh1);
+                        dot16_u8_f32(vshrq_n_u8(q1, 4),      ah4, ah5, ah6, ah7, &qh0, &qh1);
+                        qs[col] += 32;
+
+                        acc[col] += (dv[col]  * (float)sc_lo) * eosi_neon_hsum_f32(vaddq_f32(ql0, ql1))
+                                  - (dmv[col] * (float)m_lo)  * sum_a_lo
+                                  + (dv[col]  * (float)sc_hi) * eosi_neon_hsum_f32(vaddq_f32(qh0, qh1))
+                                  - (dmv[col] * (float)m_hi)  * sum_a_hi;
+                    }
+                }
+            }
+
+            cr[j + 0] = acc[0];
+            cr[j + 1] = acc[1];
+            cr[j + 2] = acc[2];
+            cr[j + 3] = acc[3];
+        }
+
+        /* Remainder columns (n % 4). */
+        for (; j < n; ++j) {
+            const uint8_t *br = b_bytes + (size_t)j * row_stride;
+            float acc = 0.0f;
             uint32_t b;
 
             for (b = 0; b < blocks_per_row; ++b) {
                 eosi_f16_t d_h, dmin_h;
-                uint8_t scales[12];
+                const uint8_t *scales;
                 const uint8_t *qs;
                 float d, dmin;
                 const float *aa = ar + (size_t)b * BLOCK_ELEMS;
@@ -85,60 +182,61 @@ eos_status_t eosi_neon_matmul_q4_k(const float *a, const void *b_q4,
 
                 memcpy(&d_h,    br,     2);
                 memcpy(&dmin_h, br + 2, 2);
-                memcpy(scales,  br + 4, 12);
-                qs = br + 16;
-                br += BLOCK_BYTES;
-                d    = eosi_f16_to_f32(d_h);
-                dmin = eosi_f16_to_f32(dmin_h);
+                scales = br + 4;
+                qs     = br + 16;
+                br    += BLOCK_BYTES;
+                d    = eosi_neon_f16_to_f32(d_h);
+                dmin = eosi_neon_f16_to_f32(dmin_h);
 
                 for (sub = 0; sub < 8; sub += 2) {
+                    const float *a_lo = aa + (size_t)sub * 32u;
+                    const float *a_hi = aa + (size_t)(sub + 1) * 32u;
                     uint8_t sc_lo, m_lo, sc_hi, m_hi;
-                    float32x4_t d1_v, m1_v, d2_v, m2_v;
-                    int l;
+                    uint8x16_t q0 = vld1q_u8(qs);
+                    uint8x16_t q1 = vld1q_u8(qs + 16);
+                    float32x4_t al0 = vld1q_f32(a_lo +  0);
+                    float32x4_t al1 = vld1q_f32(a_lo +  4);
+                    float32x4_t al2 = vld1q_f32(a_lo +  8);
+                    float32x4_t al3 = vld1q_f32(a_lo + 12);
+                    float32x4_t al4 = vld1q_f32(a_lo + 16);
+                    float32x4_t al5 = vld1q_f32(a_lo + 20);
+                    float32x4_t al6 = vld1q_f32(a_lo + 24);
+                    float32x4_t al7 = vld1q_f32(a_lo + 28);
+                    float32x4_t ah0 = vld1q_f32(a_hi +  0);
+                    float32x4_t ah1 = vld1q_f32(a_hi +  4);
+                    float32x4_t ah2 = vld1q_f32(a_hi +  8);
+                    float32x4_t ah3 = vld1q_f32(a_hi + 12);
+                    float32x4_t ah4 = vld1q_f32(a_hi + 16);
+                    float32x4_t ah5 = vld1q_f32(a_hi + 20);
+                    float32x4_t ah6 = vld1q_f32(a_hi + 24);
+                    float32x4_t ah7 = vld1q_f32(a_hi + 28);
+                    float32x4_t ql0 = vdupq_n_f32(0.0f), ql1 = vdupq_n_f32(0.0f);
+                    float32x4_t qh0 = vdupq_n_f32(0.0f), qh1 = vdupq_n_f32(0.0f);
+                    float sum_a_lo, sum_a_hi;
 
                     get_scale_min(sub,     scales, &sc_lo, &m_lo);
                     get_scale_min(sub + 1, scales, &sc_hi, &m_hi);
 
-                    d1_v = vdupq_n_f32(d * (float)sc_lo);
-                    m1_v = vdupq_n_f32(dmin * (float)m_lo);
-                    d2_v = vdupq_n_f32(d * (float)sc_hi);
-                    m2_v = vdupq_n_f32(dmin * (float)m_hi);
-
-                    for (l = 0; l < 32; l += 8) {
-                        uint8x8_t qs_v = vld1_u8(qs + l);
-                        uint8x8_t lo_n = vand_u8 (qs_v, mask_low);
-                        uint8x8_t hi_n = vshr_n_u8(qs_v, 4);
-                        float32x4_t w_lo, w_hi, av_lo, av_hi;
-
-                        /* low nibbles -> sub_block (sub) */
-                        dequant8(lo_n, d1_v, m1_v, &w_lo, &w_hi);
-                        av_lo = vld1q_f32(aa + sub * 32 + l);
-                        av_hi = vld1q_f32(aa + sub * 32 + l + 4);
-                        acc   = vmlaq_f32(acc, av_lo, w_lo);
-                        acc   = vmlaq_f32(acc, av_hi, w_hi);
-
-                        /* high nibbles -> sub_block (sub + 1) */
-                        dequant8(hi_n, d2_v, m2_v, &w_lo, &w_hi);
-                        av_lo = vld1q_f32(aa + (sub + 1) * 32 + l);
-                        av_hi = vld1q_f32(aa + (sub + 1) * 32 + l + 4);
-                        acc   = vmlaq_f32(acc, av_lo, w_lo);
-                        acc   = vmlaq_f32(acc, av_hi, w_hi);
-                    }
+                    dot16_u8_f32(vandq_u8(q0, mask_low), al0, al1, al2, al3, &ql0, &ql1);
+                    dot16_u8_f32(vandq_u8(q1, mask_low), al4, al5, al6, al7, &ql0, &ql1);
+                    dot16_u8_f32(vshrq_n_u8(q0, 4),      ah0, ah1, ah2, ah3, &qh0, &qh1);
+                    dot16_u8_f32(vshrq_n_u8(q1, 4),      ah4, ah5, ah6, ah7, &qh0, &qh1);
                     qs += 32;
+
+                    sum_a_lo = eosi_neon_hsum_f32(
+                        vaddq_f32(vaddq_f32(vaddq_f32(al0, al1), vaddq_f32(al2, al3)),
+                                  vaddq_f32(vaddq_f32(al4, al5), vaddq_f32(al6, al7))));
+                    sum_a_hi = eosi_neon_hsum_f32(
+                        vaddq_f32(vaddq_f32(vaddq_f32(ah0, ah1), vaddq_f32(ah2, ah3)),
+                                  vaddq_f32(vaddq_f32(ah4, ah5), vaddq_f32(ah6, ah7))));
+
+                    acc += (d * (float)sc_lo) * eosi_neon_hsum_f32(vaddq_f32(ql0, ql1))
+                         - (dmin * (float)m_lo) * sum_a_lo
+                         + (d * (float)sc_hi) * eosi_neon_hsum_f32(vaddq_f32(qh0, qh1))
+                         - (dmin * (float)m_hi) * sum_a_hi;
                 }
             }
-
-            /* Horizontal reduce. aarch64 has vaddvq_f32; on 32-bit
-             * NEON we do a manual pairwise reduction. */
-#ifdef __aarch64__
-            c[(size_t)i * n + j] = vaddvq_f32(acc);
-#else
-            {
-                float32x2_t s = vadd_f32(vget_low_f32(acc), vget_high_f32(acc));
-                s = vpadd_f32(s, s);
-                c[(size_t)i * n + j] = vget_lane_f32(s, 0);
-            }
-#endif
+            cr[j] = acc;
         }
     }
     return EOS_OK;
@@ -150,13 +248,11 @@ eos_status_t eosi_neon_matmul_q(const float *a, const void *b_q,
                                 uint32_t m, uint32_t n, uint32_t k) {
     switch (b_dtype) {
         case EOS_DT_Q4_K:
-            return eosi_neon_matmul_q4_k(a, b_q, c, m, n, k);
+            return eosi_neon_matmul_q4_k_int8(a, b_q, c, m, n, k);
         case EOS_DT_Q8_0:
-            /* No NEON q8_0 yet — scalar fallback. */
-            return eosi_scalar_matmul_q8_0(a, b_q, c, m, n, k);
+            return eosi_neon_matmul_q8_0_int8(a, b_q, c, m, n, k);
         case EOS_DT_Q1_58:
-            /* No NEON q1_58 yet — scalar fallback, same as q8_0 above. */
-            return eosi_scalar_matmul_q1_58(a, b_q, c, m, n, k);
+            return eosi_neon_matmul_q1_58_int8(a, b_q, c, m, n, k);
         default:
             return EOS_E_UNSUPPORTED;
     }

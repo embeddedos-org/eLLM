@@ -272,6 +272,7 @@ int main(int argc, char **argv) {
     bench_matmul_f32("arm_neon");
     /* matmul_q across same */
     bench_matmul_q("scalar",   "q8_0", EOS_DT_Q8_0, 32);
+    bench_matmul_q("arm_neon", "q8_0", EOS_DT_Q8_0, 32);
     bench_matmul_q("scalar",   "q4_k", EOS_DT_Q4_K, 256);
     bench_matmul_q("x86_avx2", "q4_k", EOS_DT_Q4_K, 256);
     bench_matmul_q("arm_neon", "q4_k", EOS_DT_Q4_K, 256);

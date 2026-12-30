@@ -209,6 +209,10 @@ SRC := \
   src/kernels/avx512/avx512.c \
   src/kernels/neon/neon.c \
   src/kernels/neon/matmul_q4_k.c \
+  src/kernels/neon/matmul_q4_k_int8.c \
+  src/kernels/neon/matmul_q8_0.c \
+  src/kernels/neon/matmul_q1_58.c \
+  src/kernels/neon/ops.c \
   src/kernels/sve/sve.c \
   src/kernels/rvv/rvv.c \
   src/kernels/hvx/hvx.c \
