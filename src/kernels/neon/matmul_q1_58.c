@@ -12,7 +12,7 @@
  *      quantization (two 80-element sub-blocks per 160-element block,
  *      stride-5 deinterleaved once per tile and reused across all N cols)
  *      paired with pure-NEON base-3 trit decoding (exact magic-multiply
- *      division by 3 + 32-byte vqtbl2q_u8 lookup for trits 2..4, zero
+ *      division by 3 + 32-byte vqtbl2q_s8 lookup for trits 2..4, zero
  *      GPR-to-SIMD moves) and 4-column eosi_neon_dot_s8 (hardware SDOT
  *      when __ARM_FEATURE_DOTPROD is present, baseline ARMv8 fallback
  *      otherwise). Delegates n < 4 to eosi_neon_matmul_q1_58.
@@ -274,7 +274,7 @@ static inline void q158_quantize_80_deinterleaved(const float *aa,
         scale     = max_abs / 127.0f;
         inv_scale = 127.0f / max_abs;
     } else {
-        scale     = 0.0f;
+        scale     = (max_abs == max_abs) ? 0.0f : max_abs;
         inv_scale = 0.0f;
     }
 

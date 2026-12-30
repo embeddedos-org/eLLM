@@ -1749,6 +1749,17 @@ static void test_neon_q8_0_parity(void) {
         CHECK(z_ok, "neon matmul_q8_0_int8 produces exact 0.0f on zero activation");
     }
 
+    /* NaN activation propagation -> must yield NaN across all cols (4-col + tail). */
+    {
+        int idx, nan_ok = 1;
+        for (idx = 0; idx < 64; ++idx) a[idx] = 1.0f;
+        a[17] = nanf("");
+        CHECK_OK(eosi_neon_matmul_q8_0_int8(a, bq, ci, 1, 5, 64),
+                 "neon matmul_q8_0_int8 OK on NaN activation");
+        for (idx = 0; idx < 5; ++idx) if (!isnan(ci[idx])) nan_ok = 0;
+        CHECK(nan_ok, "neon matmul_q8_0_int8 propagates NaN activation across all cols");
+    }
+
     free(a);
     free(bq);
 }
@@ -1885,6 +1896,17 @@ static void test_neon_q4_k_int8_and_tiled_parity(void) {
         int idx;
         for (idx = 0; idx < 14; ++idx) if (ci[idx] != 0.0f) z_ok = 0;
         CHECK(z_ok, "neon matmul_q4_k_int8 produces exact 0.0f on zero activation");
+    }
+
+    /* NaN activation propagation -> must yield NaN across all cols (4-col + tail). */
+    {
+        int idx, nan_ok = 1;
+        for (idx = 0; idx < 256; ++idx) a[idx] = 1.0f;
+        a[45] = nanf("");
+        CHECK_OK(eosi_neon_matmul_q4_k_int8(a, bq, ci, 1, 5, 256),
+                 "neon matmul_q4_k_int8 OK on NaN activation");
+        for (idx = 0; idx < 5; ++idx) if (!isnan(ci[idx])) nan_ok = 0;
+        CHECK(nan_ok, "neon matmul_q4_k_int8 propagates NaN activation across all cols");
     }
 
     free(a);
@@ -2039,6 +2061,17 @@ static void test_neon_q1_58_parity(void) {
         int idx;
         for (idx = 0; idx < 14; ++idx) if (ci[idx] != 0.0f) z_ok = 0;
         CHECK(z_ok, "neon matmul_q1_58_int8 produces exact 0.0f on zero activation");
+    }
+
+    /* NaN activation propagation -> must yield NaN across all cols (4-col + tail). */
+    {
+        int idx, nan_ok = 1;
+        for (idx = 0; idx < 160; ++idx) a[idx] = 1.0f;
+        a[91] = nanf("");
+        CHECK_OK(eosi_neon_matmul_q1_58_int8(a, bq, ci, 1, 5, 160),
+                 "neon matmul_q1_58_int8 OK on NaN activation");
+        for (idx = 0; idx < 5; ++idx) if (!isnan(ci[idx])) nan_ok = 0;
+        CHECK(nan_ok, "neon matmul_q1_58_int8 propagates NaN activation across all cols");
     }
 
     free(a);

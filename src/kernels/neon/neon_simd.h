@@ -151,7 +151,7 @@ static inline int32x4_t eosi_neon_round_s32(float32x4_t v) {
     return vcvtnq_s32_f32(v);
 #else
     float32x4_t half = vdupq_n_f32(0.5f);
-    float32x4_t neg  = vcltq_f32(v, vdupq_n_f32(0.0f));
+    uint32x4_t  neg  = vcltq_f32(v, vdupq_n_f32(0.0f));
     float32x4_t adj  = vbslq_f32(neg, vdupq_n_f32(-0.5f), half);
     return vcvtq_s32_f32(vaddq_f32(v, adj));
 #endif
@@ -182,12 +182,13 @@ static inline void eosi_neon_quantize_sub32(const float *aa,
         vmaxq_f32(vmaxq_f32(m01, m23), vmaxq_f32(m45, m67)));
 
     float scale, inv_scale;
-    /* Guard against subnormal max_abs whose reciprocal would overflow f32. */
+    /* Guard against subnormal max_abs whose reciprocal would overflow f32,
+     * while propagating NaN into scale instead of silently zeroing the block. */
     if (max_abs > 1e-35f) {
         scale     = max_abs / 127.0f;
         inv_scale = 127.0f / max_abs;
     } else {
-        scale     = 0.0f;
+        scale     = (max_abs == max_abs) ? 0.0f : max_abs;
         inv_scale = 0.0f;
     }
 
