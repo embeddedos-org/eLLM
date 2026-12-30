@@ -4,6 +4,7 @@
 
 ### Added
 
+- ARM NEON kernels for `matmul_q8_0`, `matmul_q1_58`, `matmul_q4_k_int8`, `rmsnorm`, `softmax`, `rope`, `silu`, and `gelu`, populating all 7 `arm_neon` backend vtable slots (`src/kernels/neon/`), plus multi-accumulator/multi-column tiling in `neon_matmul_f32` and factored dequant in `eosi_neon_matmul_q4_k`. Quantized NEON int8 paths use `__ARM_FEATURE_DOTPROD` (`vdotq_s32`) where available with a baseline ARMv8-A fallback, stack-tiled activation quantization (zero heap allocations), and randomized scalar-oracle parity tests in `tests/unit/test_runner.c`. Also hoisted head-invariant `powf`/`cosf`/`sinf` calls out of the head loop in `eosi_scalar_rope`, and added `arm_neon` `matmul_q8_0` coverage to `tools/eosllm-bench/main.c`.
 - Scalar matmul against q1_58 (BitNet-style ternary) weights, `eosi_scalar_matmul_q1_58()`, wired into the scalar backend's `matmul_q` dispatcher. Each weight is {-1, 0, +1} times a shared f16 block scale, five trits packed per byte, 160 elements in 36 bytes; K must be a whole number of blocks. The AVX2 and NEON `matmul_q` dispatchers fall back to this kernel for q1_58, as they already do for q8_0, and `matmul_w` in the text modality routes q1_58 through `matmul_q`. There is no SIMD q1_58 kernel yet and the .eosm and GGUF readers still reject q1_58 tensors, so this is not reachable from a model file; the scalar kernel is the oracle the Phase-2 SIMD follow-up is tested against.
 
 ### Fixed

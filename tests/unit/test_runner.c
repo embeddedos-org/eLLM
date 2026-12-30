@@ -535,8 +535,11 @@ static void test_matmul_q1_58_dispatch(void) {
 
         sprintf(msg, "%s matmul_q q1_58 matches the direct kernel (both rows)",
                 names[bi]);
-        CHECK(approx_eq(c_disp[0], c_direct[0], 1e-6f)
-              && approx_eq(c_disp[1], c_direct[1], 1e-6f), msg);
+        /* SIMD backends accumulate across parallel vector lanes rather than
+         * strictly left-to-right, so the -8.0..+7.9 cancelling sum differs
+         * from scalar by ~1e-6 (5 ULPs); match the 1e-4 SIMD parity bound. */
+        CHECK(approx_eq(c_disp[0], c_direct[0], 1e-4f)
+              && approx_eq(c_disp[1], c_direct[1], 1e-4f), msg);
 
         sprintf(msg, "%s matmul_q q1_58 rejects invalid K like the direct call",
                 names[bi]);
@@ -1445,6 +1448,59 @@ static void test_avx2_q4_k_int8_parity(void) {
 }
 #endif
 
+static void test_scalar_rope_multihead(void) {
+    /* Verify hoisted scalar RoPE matches direct pair-by-pair rotation across
+     * multiple heads, positions, and bases, plus invalid-arg failure paths. */
+    static const uint32_t head_counts[] = { 0, 1, 4, 8 };
+    static const uint32_t head_dims[]   = { 2, 4, 6, 16, 64 };
+    static const uint32_t positions[]   = { 0, 1, 17, 1024 };
+    float buf[8 * 64];
+    float ref[8 * 64];
+    int all_ok = 1;
+    unsigned hi, di, pi;
+
+    CHECK(eosi_scalar_rope(NULL, 1, 4, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "scalar rope rejects NULL x");
+    CHECK(eosi_scalar_rope(buf, 1, 0, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "scalar rope rejects head_dim == 0");
+    CHECK(eosi_scalar_rope(buf, 1, 3, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "scalar rope rejects odd head_dim");
+
+    g_xs_state = 0x51A1A001u;
+    for (hi = 0; hi < sizeof(head_counts)/sizeof(head_counts[0]); ++hi) {
+        for (di = 0; di < sizeof(head_dims)/sizeof(head_dims[0]); ++di) {
+            for (pi = 0; pi < sizeof(positions)/sizeof(positions[0]); ++pi) {
+                uint32_t nh = head_counts[hi];
+                uint32_t hd = head_dims[di];
+                uint32_t pos = positions[pi];
+                float base = (pi & 1u) ? 500000.0f : 10000.0f;
+                uint32_t h, i;
+                for (i = 0; i < nh * hd; ++i) {
+                    buf[i] = xs_rand_unit() * 4.0f;
+                    ref[i] = buf[i];
+                }
+                if (eosi_scalar_rope(buf, nh, hd, pos, base) != EOS_OK) {
+                    all_ok = 0;
+                }
+                for (h = 0; h < nh; ++h) {
+                    float *rh = ref + (size_t)h * hd;
+                    for (i = 0; i + 1 < hd; i += 2) {
+                        float theta = (float)pos * powf(base, -((float)i) / (float)hd);
+                        float c = cosf(theta), s = sinf(theta);
+                        float a = rh[i], b = rh[i + 1];
+                        rh[i]     = a * c - b * s;
+                        rh[i + 1] = a * s + b * c;
+                    }
+                }
+                for (i = 0; i < nh * hd; ++i) {
+                    if (!approx_eq(buf[i], ref[i], 1e-6f)) all_ok = 0;
+                }
+            }
+        }
+    }
+    CHECK(all_ok, "scalar rope hoisted multi-head matches reference across edge shapes");
+}
+
 #if EOSLLM_HAVE_KERNEL_NEON
 /* ------------------------------------------------------------------ */
 /* NEON matmul_q4_k vs scalar parity                                  */
@@ -1490,6 +1546,728 @@ static void test_neon_q4_k_parity(void) {
               "neon/scalar matmul_q4_k both return OK");
         CHECK(approx_eq(cv[0], cs[0], 1e-4f),
               "neon matmul_q4_k matches scalar within 1e-4 (random input)");
+    }
+}
+
+static int approx_rel_eq(float got, float ref, float rel_tol, float abs_floor) {
+    float mag = ref < 0.0f ? -ref : ref;
+    float tol = rel_tol * mag;
+    if (tol < abs_floor) tol = abs_floor;
+    return approx_eq(got, ref, tol);
+}
+
+static void test_neon_vtable_complete(void) {
+    const eos_backend_vt_t *vt = find_backend("arm_neon");
+    CHECK(vt != NULL,                  "arm_neon backend registered");
+    if (vt == NULL) return;
+    CHECK(vt->ops.matmul_f32 != NULL,  "arm_neon vtable exposes matmul_f32");
+    CHECK(vt->ops.matmul_q   != NULL,  "arm_neon vtable exposes matmul_q");
+    CHECK(vt->ops.rmsnorm    != NULL,  "arm_neon vtable exposes rmsnorm");
+    CHECK(vt->ops.softmax    != NULL,  "arm_neon vtable exposes softmax");
+    CHECK(vt->ops.rope       != NULL,  "arm_neon vtable exposes rope");
+    CHECK(vt->ops.silu       != NULL,  "arm_neon vtable exposes silu");
+    CHECK(vt->ops.gelu       != NULL,  "arm_neon vtable exposes gelu");
+}
+
+static void test_neon_matmul_f32_parity(void) {
+    const eos_backend_vt_t *vt = find_backend("arm_neon");
+    static const uint32_t m_vals[] = { 0, 1, 2, 3, 5 };
+    static const uint32_t n_vals[] = { 0, 1, 2, 3, 4, 5, 7, 8, 13 };
+    static const uint32_t k_vals[] = { 0, 1, 3, 4, 5, 7, 8, 15, 16, 17, 33, 64, 129 };
+    float a[5 * 129];
+    float b[13 * 129];
+    float cs[5 * 13];
+    float cn[5 * 13];
+    unsigned mi, ni, ki;
+    int all_ok = 1;
+
+    if (vt == NULL) return;
+
+    CHECK(vt->ops.matmul_f32(NULL, b, cn, 1, 1, 4) == EOS_E_INVALID_ARG,
+          "neon matmul_f32 rejects NULL a");
+    CHECK(vt->ops.matmul_f32(a, NULL, cn, 1, 1, 4) == EOS_E_INVALID_ARG,
+          "neon matmul_f32 rejects NULL b");
+    CHECK(vt->ops.matmul_f32(a, b, NULL, 1, 1, 4) == EOS_E_INVALID_ARG,
+          "neon matmul_f32 rejects NULL c");
+
+    g_xs_state = 0xAE0AF321u;
+    for (mi = 0; mi < sizeof(m_vals)/sizeof(m_vals[0]); ++mi) {
+        for (ni = 0; ni < sizeof(n_vals)/sizeof(n_vals[0]); ++ni) {
+            for (ki = 0; ki < sizeof(k_vals)/sizeof(k_vals[0]); ++ki) {
+                uint32_t m = m_vals[mi], n = n_vals[ni], k = k_vals[ki];
+                uint32_t idx;
+                float scale = (ki == 11) ? 100.0f : ((ki == 12) ? 1e-4f : 1.0f);
+                for (idx = 0; idx < m * k; ++idx) a[idx] = xs_rand_unit() * scale;
+                for (idx = 0; idx < n * k; ++idx) b[idx] = xs_rand_unit() * scale;
+                for (idx = 0; idx < m * n; ++idx) { cs[idx] = 123.0f; cn[idx] = -456.0f; }
+
+                if (eosi_scalar_matmul_f32(a, b, cs, m, n, k) != EOS_OK ||
+                    vt->ops.matmul_f32(a, b, cn, m, n, k) != EOS_OK) {
+                    all_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    if (!approx_rel_eq(cn[idx], cs[idx], 1e-4f, 1e-4f)) all_ok = 0;
+                }
+            }
+        }
+    }
+    CHECK(all_ok, "neon matmul_f32 matches scalar across edge m/n/k and scales");
+
+    /* Zero-input check. */
+    memset(a, 0, sizeof(a));
+    for (ki = 0; ki < 13 * 33; ++ki) b[ki] = xs_rand_unit();
+    CHECK_OK(vt->ops.matmul_f32(a, b, cn, 3, 13, 33), "neon matmul_f32 OK on zero a");
+    {
+        int zeros_ok = 1;
+        uint32_t idx;
+        for (idx = 0; idx < 3 * 13; ++idx) if (cn[idx] != 0.0f) zeros_ok = 0;
+        CHECK(zeros_ok, "neon matmul_f32 produces exact 0.0f on all-zero input");
+    }
+}
+
+static void test_neon_q8_0_parity(void) {
+    /* Randomized scalar-oracle parity for both eosi_neon_matmul_q8_0
+     * (exact f32, 1e-4) and eosi_neon_matmul_q8_0_int8 / matmul_q
+     * dispatch (5e-3 relative for n>=4), including multi-tile K > 2048,
+     * subnormal/large scales, zero activations, and invalid args. */
+    static const uint32_t m_vals[] = { 1, 2, 3 };
+    static const uint32_t n_vals[] = { 1, 2, 3, 4, 5, 7, 9 };
+    static const uint32_t k_vals[] = { 0, 32, 64, 96, 256, 2112 };
+    const size_t max_k = 2112;
+    const size_t max_blocks = max_k / 32;
+    float   *a  = (float *)malloc(3 * max_k * sizeof(float));
+    uint8_t *bq = (uint8_t *)malloc(9 * max_blocks * 34);
+    float    cs[3 * 9], cf[3 * 9], ci[3 * 9], cd[3 * 9];
+    unsigned mi, ni, ki;
+    int f32_ok = 1, int8_ok = 1, disp_ok = 1;
+
+    CHECK(a != NULL && bq != NULL, "q8_0 parity buffers allocated");
+    if (a == NULL || bq == NULL) { free(a); free(bq); return; }
+
+    /* Invalid args. */
+    CHECK(eosi_neon_matmul_q8_0(NULL, bq, cf, 1, 1, 32) == EOS_E_INVALID_ARG,
+          "neon q8_0 rejects NULL a");
+    CHECK(eosi_neon_matmul_q8_0(a, NULL, cf, 1, 1, 32) == EOS_E_INVALID_ARG,
+          "neon q8_0 rejects NULL b");
+    CHECK(eosi_neon_matmul_q8_0(a, bq, NULL, 1, 1, 32) == EOS_E_INVALID_ARG,
+          "neon q8_0 rejects NULL c");
+    CHECK(eosi_neon_matmul_q8_0(a, bq, cf, 1, 1, 31) == EOS_E_INVALID_ARG,
+          "neon q8_0 rejects non-multiple-of-32 K (31)");
+    CHECK(eosi_neon_matmul_q8_0_int8(a, bq, ci, 1, 4, 33) == EOS_E_INVALID_ARG,
+          "neon q8_0_int8 rejects non-multiple-of-32 K (33)");
+
+    g_xs_state = 0xAE0A0800u;
+    for (mi = 0; mi < sizeof(m_vals)/sizeof(m_vals[0]); ++mi) {
+        for (ni = 0; ni < sizeof(n_vals)/sizeof(n_vals[0]); ++ni) {
+            for (ki = 0; ki < sizeof(k_vals)/sizeof(k_vals[0]); ++ki) {
+                uint32_t m = m_vals[mi], n = n_vals[ni], k = k_vals[ki];
+                uint32_t bpr = k / 32u;
+                uint32_t idx, j, b;
+                /* Test normal, subnormal, and large f16 scales across shapes. */
+                eosi_f16_t scale_h = (ki == 2) ? (eosi_f16_t)0x0200u
+                                   : ((ki == 3) ? eosi_f32_to_f16(12.5f)
+                                                : eosi_f32_to_f16(0.05f));
+
+                for (idx = 0; idx < m * k; ++idx) a[idx] = xs_rand_unit();
+                for (j = 0; j < n; ++j) {
+                    for (b = 0; b < bpr; ++b) {
+                        uint8_t *blk = bq + ((size_t)j * bpr + b) * 34u;
+                        eosi_f16_t sh = (b & 1u) ? scale_h
+                                      : eosi_f32_to_f16(0.02f + 0.01f * (float)(j + 1));
+                        int p;
+                        memcpy(blk, &sh, 2);
+                        for (p = 0; p < 32; ++p) {
+                            /* Include full signed range [-128, +127]. */
+                            int8_t w = (int8_t)((int)(xs_rand() & 0xFFu) - 128);
+                            blk[2 + p] = (uint8_t)w;
+                        }
+                    }
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    cs[idx] = cf[idx] = ci[idx] = cd[idx] = 999.0f;
+                }
+
+                if (eosi_scalar_matmul_q8_0(a, bq, cs, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q8_0(a, bq, cf, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q8_0_int8(a, bq, ci, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q(a, bq, EOS_DT_Q8_0, cd, m, n, k) != EOS_OK) {
+                    f32_ok = int8_ok = disp_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    if (k == 0) {
+                        if (cf[idx] != 0.0f) f32_ok = 0;
+                        if (ci[idx] != 0.0f) int8_ok = 0;
+                        if (cd[idx] != 0.0f) disp_ok = 0;
+                    } else {
+                        /* Cauchy-Schwarz bound for 7-bit activation quant:
+                         * |err| <= (1/254) * ||a_row||_inf * ||w_col||_1.
+                         * Use exact ||a_row||_2 * ||w_col||_2 * 3e-3f. */
+                        uint32_t row = idx / n, col = idx % n;
+                        double na2 = 0.0, nw2 = 0.0;
+                        uint32_t p2, b2;
+                        for (p2 = 0; p2 < k; ++p2) {
+                            double v = (double)a[(size_t)row * k + p2];
+                            na2 += v * v;
+                        }
+                        for (b2 = 0; b2 < bpr; ++b2) {
+                            const uint8_t *blk = bq + ((size_t)col * bpr + b2) * 34u;
+                            eosi_f16_t sh;
+                            double sc;
+                            int q2;
+                            memcpy(&sh, blk, 2);
+                            sc = (double)eosi_f16_to_f32(sh);
+                            for (q2 = 0; q2 < 32; ++q2) {
+                                double wv = (double)(int8_t)blk[2 + q2] * sc;
+                                nw2 += wv * wv;
+                            }
+                        }
+                        {
+                            float norm_bound = 3e-3f * (float)(sqrt(na2) * sqrt(nw2)) + 1e-4f;
+                            if (!approx_rel_eq(cf[idx], cs[idx], 1e-4f, 1e-4f)) f32_ok = 0;
+                            if (!approx_eq(ci[idx], cs[idx], norm_bound)) int8_ok = 0;
+                            if (!approx_eq(cd[idx], ci[idx], 1e-6f)) disp_ok = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(f32_ok,  "neon matmul_q8_0 (f32) matches scalar across m/n/k/scales");
+    CHECK(int8_ok, "neon matmul_q8_0_int8 matches scalar within rel tol across m/n/k");
+    CHECK(disp_ok, "neon matmul_q EOS_DT_Q8_0 dispatch matches q8_0_int8");
+
+    /* All-zero activation check -> exact 0.0f (covers max_abs == 0 branch). */
+    memset(a, 0, 2 * 64 * sizeof(float));
+    CHECK_OK(eosi_neon_matmul_q8_0_int8(a, bq, ci, 2, 7, 64),
+             "neon matmul_q8_0_int8 OK on zero activation");
+    {
+        int z_ok = 1;
+        int idx;
+        for (idx = 0; idx < 14; ++idx) if (ci[idx] != 0.0f) z_ok = 0;
+        CHECK(z_ok, "neon matmul_q8_0_int8 produces exact 0.0f on zero activation");
+    }
+
+    free(a);
+    free(bq);
+}
+
+static void test_neon_q4_k_int8_and_tiled_parity(void) {
+    /* Randomized parity for tiled exact-f32 eosi_neon_matmul_q4_k and
+     * eosi_neon_matmul_q4_k_int8 across m>1, n tails, multi-tile K>2048,
+     * subnormal/large scales, zero activations, and invalid args. */
+    static const uint32_t m_vals[] = { 1, 2, 3 };
+    static const uint32_t n_vals[] = { 1, 2, 3, 4, 5, 7, 9 };
+    static const uint32_t k_vals[] = { 0, 256, 512, 2304 };
+    const size_t max_k = 2304;
+    const size_t max_blocks = max_k / 256;
+    float   *a  = (float *)malloc(3 * max_k * sizeof(float));
+    uint8_t *bq = (uint8_t *)malloc(9 * max_blocks * 144);
+    float    cs[3 * 9], cf[3 * 9], ci[3 * 9], cd[3 * 9];
+    unsigned mi, ni, ki;
+    int f32_ok = 1, int8_ok = 1, disp_ok = 1;
+
+    CHECK(a != NULL && bq != NULL, "q4_k parity buffers allocated");
+    if (a == NULL || bq == NULL) { free(a); free(bq); return; }
+
+    CHECK(eosi_neon_matmul_q4_k(NULL, bq, cf, 1, 1, 256) == EOS_E_INVALID_ARG,
+          "neon q4_k rejects NULL a");
+    CHECK(eosi_neon_matmul_q4_k(a, bq, cf, 1, 1, 255) == EOS_E_INVALID_ARG,
+          "neon q4_k rejects non-multiple-of-256 K (255)");
+    CHECK(eosi_neon_matmul_q4_k_int8(a, NULL, ci, 1, 4, 256) == EOS_E_INVALID_ARG,
+          "neon q4_k_int8 rejects NULL b");
+    CHECK(eosi_neon_matmul_q4_k_int8(a, bq, ci, 1, 4, 257) == EOS_E_INVALID_ARG,
+          "neon q4_k_int8 rejects non-multiple-of-256 K (257)");
+
+    g_xs_state = 0xAE0A4444u;
+    for (mi = 0; mi < sizeof(m_vals)/sizeof(m_vals[0]); ++mi) {
+        for (ni = 0; ni < sizeof(n_vals)/sizeof(n_vals[0]); ++ni) {
+            for (ki = 0; ki < sizeof(k_vals)/sizeof(k_vals[0]); ++ki) {
+                uint32_t m = m_vals[mi], n = n_vals[ni], k = k_vals[ki];
+                uint32_t bpr = k / 256u;
+                uint32_t idx, j, b;
+
+                for (idx = 0; idx < m * k; ++idx) a[idx] = xs_rand_unit();
+                for (j = 0; j < n; ++j) {
+                    for (b = 0; b < bpr; ++b) {
+                        uint8_t *blk = bq + ((size_t)j * bpr + b) * 144u;
+                        eosi_f16_t dh  = eosi_f32_to_f16(0.08f + 0.02f * (float)(j % 4));
+                        eosi_f16_t dmh = eosi_f32_to_f16(0.03f + 0.01f * (float)(b % 3));
+                        uint8_t sc[8], mn[8], scales12[12];
+                        int q;
+                        if (ki == 2 && b == 0) {
+                            dh  = (eosi_f16_t)0x0200u; /* subnormal scale */
+                            dmh = (eosi_f16_t)0x0100u;
+                        }
+                        for (q = 0; q < 8; ++q) {
+                            sc[q] = (uint8_t)(xs_rand() & 0x3Fu);
+                            mn[q] = (uint8_t)(xs_rand() & 0x3Fu);
+                        }
+                        pack_q4k_scales(sc, mn, scales12);
+                        memcpy(blk,      &dh,      2);
+                        memcpy(blk +  2, &dmh,     2);
+                        memcpy(blk +  4, scales12, 12);
+                        for (q = 0; q < 128; ++q) blk[16 + q] = (uint8_t)(xs_rand() & 0xFFu);
+                    }
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    cs[idx] = cf[idx] = ci[idx] = cd[idx] = 999.0f;
+                }
+
+                if (eosi_scalar_matmul_q4_k(a, bq, cs, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q4_k(a, bq, cf, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q4_k_int8(a, bq, ci, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q(a, bq, EOS_DT_Q4_K, cd, m, n, k) != EOS_OK) {
+                    f32_ok = int8_ok = disp_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    if (k == 0) {
+                        if (cf[idx] != 0.0f) f32_ok = 0;
+                        if (ci[idx] != 0.0f) int8_ok = 0;
+                        if (cd[idx] != 0.0f) disp_ok = 0;
+                    } else {
+                        /* Scale-aware norm bound for 7-bit activation quant:
+                         * ||a_row||_2 * ||w_col||_2 * 3e-3f (exact L2 norms). */
+                        uint32_t row = idx / n, col = idx % n;
+                        double na2 = 0.0, nw2 = 0.0;
+                        uint32_t p2, b2;
+                        for (p2 = 0; p2 < k; ++p2) {
+                            double v = (double)a[(size_t)row * k + p2];
+                            na2 += v * v;
+                        }
+                        for (b2 = 0; b2 < bpr; ++b2) {
+                            const uint8_t *blk = bq + ((size_t)col * bpr + b2) * 144u;
+                            float w_tmp[256];
+                            const eos_quant_vt_t *qvt = eos_quant_find("q4_k");
+                            int q2;
+                            qvt->dequantize(blk, w_tmp, 256);
+                            for (q2 = 0; q2 < 256; ++q2) {
+                                double wv = (double)w_tmp[q2];
+                                nw2 += wv * wv;
+                            }
+                        }
+                        {
+                            float norm_bound = 3e-3f * (float)(sqrt(na2) * sqrt(nw2)) + 1e-4f;
+                            if (!approx_rel_eq(cf[idx], cs[idx], 1e-4f, 1e-3f)) f32_ok = 0;
+                            if (!approx_eq(ci[idx], cs[idx], norm_bound)) int8_ok = 0;
+                            if (!approx_eq(cd[idx], ci[idx], 1e-6f)) disp_ok = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(f32_ok,  "neon matmul_q4_k (factored f32) matches scalar across m/n/k/scales");
+    CHECK(int8_ok, "neon matmul_q4_k_int8 matches scalar within tol across m/n/k");
+    CHECK(disp_ok, "neon matmul_q EOS_DT_Q4_K dispatch matches q4_k_int8");
+
+    /* Positive activations (no cancellation) -> tight 5e-3 relative parity. */
+    {
+        uint32_t idx;
+        int tight_ok = 1;
+        for (idx = 0; idx < 256; ++idx) a[idx] = 0.5f + 0.5f * xs_rand_unit();
+        CHECK_OK(eosi_scalar_matmul_q4_k(a, bq, cs, 1, 7, 256), "q4_k tight ref OK");
+        CHECK_OK(eosi_neon_matmul_q4_k_int8(a, bq, ci, 1, 7, 256), "q4_k_int8 tight OK");
+        for (idx = 0; idx < 7; ++idx) {
+            if (!approx_rel_eq(ci[idx], cs[idx], 5e-3f, 1e-3f)) tight_ok = 0;
+        }
+        CHECK(tight_ok, "neon matmul_q4_k_int8 within 5e-3 relative on non-cancelling input");
+    }
+
+    /* Zero activation -> exact 0.0f. */
+    memset(a, 0, 2 * 256 * sizeof(float));
+    CHECK_OK(eosi_neon_matmul_q4_k_int8(a, bq, ci, 2, 7, 256),
+             "neon matmul_q4_k_int8 OK on zero activation");
+    {
+        int z_ok = 1;
+        int idx;
+        for (idx = 0; idx < 14; ++idx) if (ci[idx] != 0.0f) z_ok = 0;
+        CHECK(z_ok, "neon matmul_q4_k_int8 produces exact 0.0f on zero activation");
+    }
+
+    free(a);
+    free(bq);
+}
+
+static void test_neon_q1_58_parity(void) {
+    /* Exhaustive all-256-byte LUT/decoder parity + randomized multi-shape,
+     * multi-tile (K > 1920) parity for both eosi_neon_matmul_q1_58 and
+     * eosi_neon_matmul_q1_58_int8. */
+    static const uint32_t m_vals[] = { 1, 2, 3 };
+    static const uint32_t n_vals[] = { 1, 2, 3, 4, 5, 7, 9 };
+    static const uint32_t k_vals[] = { 0, 160, 320, 2080 };
+    const size_t max_k = 2080;
+    const size_t max_blocks = max_k / 160;
+    float   *a  = (float *)malloc(3 * max_k * sizeof(float));
+    uint8_t *bq = (uint8_t *)malloc(9 * max_blocks * 36);
+    float    cs[3 * 9], cf[3 * 9], ci[3 * 9], cd[3 * 9];
+    unsigned mi, ni, ki;
+    int f32_ok = 1, int8_ok = 1, disp_ok = 1;
+
+    CHECK(a != NULL && bq != NULL, "q1_58 parity buffers allocated");
+    if (a == NULL || bq == NULL) { free(a); free(bq); return; }
+
+    CHECK(eosi_neon_matmul_q1_58(NULL, bq, cf, 1, 1, 160) == EOS_E_INVALID_ARG,
+          "neon q1_58 rejects NULL a");
+    CHECK(eosi_neon_matmul_q1_58(a, NULL, cf, 1, 1, 160) == EOS_E_INVALID_ARG,
+          "neon q1_58 rejects NULL b");
+    CHECK(eosi_neon_matmul_q1_58(a, bq, NULL, 1, 1, 160) == EOS_E_INVALID_ARG,
+          "neon q1_58 rejects NULL c");
+    CHECK(eosi_neon_matmul_q1_58(a, bq, cf, 1, 1, 159) == EOS_E_INVALID_ARG,
+          "neon q1_58 rejects non-multiple-of-160 K (159)");
+    CHECK(eosi_neon_matmul_q1_58_int8(a, bq, ci, 1, 4, 161) == EOS_E_INVALID_ARG,
+          "neon q1_58_int8 rejects non-multiple-of-160 K (161)");
+
+    /* Exhaustive check of all 256 packed byte values 0..255 across 8 blocks
+     * (8 * 32 = 256 bytes, K = 1280) with varied activations (different prime
+     * weights per trit position 0..4 to detect any trit permutation bug). */
+    {
+        enum { N_COLS = 5, K_EX = 1280 }; /* 8 blocks = 256 packed bytes */
+        static const float pos_w[5] = { 1.0f, 3.0f, 7.0f, 13.0f, 29.0f };
+        eosi_f16_t one_h = eosi_f32_to_f16(1.0f);
+        uint32_t j, b, p;
+        int ex_f32 = 1, ex_i8 = 1;
+
+        for (p = 0; p < K_EX; ++p) a[p] = pos_w[p % 5u];
+        for (j = 0; j < N_COLS; ++j) {
+            for (b = 0; b < 8; ++b) {
+                uint8_t *blk = bq + ((size_t)j * 8 + b) * 36u;
+                uint16_t nz = 0;
+                memcpy(blk,     &one_h, 2);
+                memcpy(blk + 2, &nz,    2);
+                for (p = 0; p < 32; ++p) {
+                    blk[4 + p] = (uint8_t)((b * 32u + p + j * 17u) & 0xFFu);
+                }
+            }
+        }
+        CHECK_OK(eosi_scalar_matmul_q1_58(a, bq, cs, 1, N_COLS, K_EX),
+                 "q1_58 exhaustive 256-byte scalar OK");
+        CHECK_OK(eosi_neon_matmul_q1_58(a, bq, cf, 1, N_COLS, K_EX),
+                 "q1_58 exhaustive 256-byte neon f32 OK");
+        CHECK_OK(eosi_neon_matmul_q1_58_int8(a, bq, ci, 1, N_COLS, K_EX),
+                 "q1_58 exhaustive 256-byte neon int8 OK");
+        for (j = 0; j < N_COLS; ++j) {
+            if (!approx_eq(cf[j], cs[j], 1e-3f)) ex_f32 = 0;
+            /* With integer activations {1,3,7,13,29}, 127/29 has minor rounding;
+             * check 1e-2 relative against scalar to catch any wrong trit/order. */
+            if (!approx_rel_eq(ci[j], cs[j], 1e-2f, 1.0f)) ex_i8 = 0;
+        }
+        CHECK(ex_f32, "neon q1_58 f32 matches scalar across all 256 byte values 0..255");
+        CHECK(ex_i8,  "neon q1_58 int8 matches scalar across all 256 byte values 0..255");
+    }
+
+    g_xs_state = 0xAE0A1580u;
+    for (mi = 0; mi < sizeof(m_vals)/sizeof(m_vals[0]); ++mi) {
+        for (ni = 0; ni < sizeof(n_vals)/sizeof(n_vals[0]); ++ni) {
+            for (ki = 0; ki < sizeof(k_vals)/sizeof(k_vals[0]); ++ki) {
+                uint32_t m = m_vals[mi], n = n_vals[ni], k = k_vals[ki];
+                uint32_t bpr = k / 160u;
+                uint32_t idx, j, b;
+                eosi_f16_t scale_h = (ki == 1) ? (eosi_f16_t)0x0200u
+                                   : ((ki == 2) ? eosi_f32_to_f16(8.0f)
+                                                : eosi_f32_to_f16(0.25f));
+
+                for (idx = 0; idx < m * k; ++idx) a[idx] = xs_rand_unit();
+                for (j = 0; j < n; ++j) {
+                    for (b = 0; b < bpr; ++b) {
+                        uint8_t *blk = bq + ((size_t)j * bpr + b) * 36u;
+                        eosi_f16_t sh = (b & 1u) ? scale_h
+                                      : eosi_f32_to_f16(0.1f * (float)(j + 1));
+                        uint16_t nz = 0;
+                        int p;
+                        memcpy(blk,     &sh, 2);
+                        memcpy(blk + 2, &nz, 2);
+                        for (p = 0; p < 32; ++p) blk[4 + p] = (uint8_t)(xs_rand() % 243u);
+                    }
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    cs[idx] = cf[idx] = ci[idx] = cd[idx] = 999.0f;
+                }
+
+                if (eosi_scalar_matmul_q1_58(a, bq, cs, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q1_58(a, bq, cf, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q1_58_int8(a, bq, ci, m, n, k) != EOS_OK ||
+                    eosi_neon_matmul_q(a, bq, EOS_DT_Q1_58, cd, m, n, k) != EOS_OK) {
+                    f32_ok = int8_ok = disp_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < m * n; ++idx) {
+                    if (k == 0) {
+                        if (cf[idx] != 0.0f) f32_ok = 0;
+                        if (ci[idx] != 0.0f) int8_ok = 0;
+                        if (cd[idx] != 0.0f) disp_ok = 0;
+                    } else {
+                        uint32_t row = idx / n, col = idx % n;
+                        double na2 = 0.0, nw2 = 0.0;
+                        uint32_t p2, b2;
+                        for (p2 = 0; p2 < k; ++p2) {
+                            double v = (double)a[(size_t)row * k + p2];
+                            na2 += v * v;
+                        }
+                        for (b2 = 0; b2 < bpr; ++b2) {
+                            const uint8_t *blk = bq + ((size_t)col * bpr + b2) * 36u;
+                            eosi_f16_t sh;
+                            double sc;
+                            memcpy(&sh, blk, 2);
+                            sc = (double)eosi_f16_to_f32(sh);
+                            /* Upper bound on block weight L2^2: 160 * sc^2. */
+                            nw2 += 160.0 * sc * sc;
+                        }
+                        {
+                            float norm_bound = 3e-3f * (float)(sqrt(na2) * sqrt(nw2)) + 1e-4f;
+                            if (!approx_rel_eq(cf[idx], cs[idx], 1e-4f, 1e-4f)) f32_ok = 0;
+                            if (!approx_eq(ci[idx], cs[idx], norm_bound)) int8_ok = 0;
+                            if (!approx_eq(cd[idx], ci[idx], 1e-6f)) disp_ok = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(f32_ok,  "neon matmul_q1_58 (f32) matches scalar across m/n/k/scales");
+    CHECK(int8_ok, "neon matmul_q1_58_int8 matches scalar within tol across m/n/k");
+    CHECK(disp_ok, "neon matmul_q EOS_DT_Q1_58 dispatch matches q1_58_int8");
+
+    /* Zero activation -> exact 0.0f. */
+    memset(a, 0, 2 * 160 * sizeof(float));
+    CHECK_OK(eosi_neon_matmul_q1_58_int8(a, bq, ci, 2, 7, 160),
+             "neon matmul_q1_58_int8 OK on zero activation");
+    {
+        int z_ok = 1;
+        int idx;
+        for (idx = 0; idx < 14; ++idx) if (ci[idx] != 0.0f) z_ok = 0;
+        CHECK(z_ok, "neon matmul_q1_58_int8 produces exact 0.0f on zero activation");
+    }
+
+    free(a);
+    free(bq);
+}
+
+static void test_neon_rmsnorm_parity(void) {
+    static const uint32_t row_vals[] = { 0, 1, 3 };
+    static const uint32_t col_vals[] = { 1, 3, 4, 5, 15, 16, 17, 31, 64, 131 };
+    float x[3 * 131], w[131], ys[3 * 131], yn[3 * 131], yip[3 * 131];
+    unsigned ri, ci;
+    int all_ok = 1, inplace_ok = 1;
+
+    CHECK(eosi_neon_rmsnorm(NULL, w, 1e-5f, yn, 1, 4) == EOS_E_INVALID_ARG,
+          "neon rmsnorm rejects NULL x");
+    CHECK(eosi_neon_rmsnorm(x, w, 1e-5f, NULL, 1, 4) == EOS_E_INVALID_ARG,
+          "neon rmsnorm rejects NULL y");
+    CHECK(eosi_neon_rmsnorm(x, w, 1e-5f, yn, 1, 0) == EOS_E_INVALID_ARG,
+          "neon rmsnorm rejects cols == 0");
+
+    g_xs_state = 0xAE0A8001u;
+    for (ri = 0; ri < sizeof(row_vals)/sizeof(row_vals[0]); ++ri) {
+        for (ci = 0; ci < sizeof(col_vals)/sizeof(col_vals[0]); ++ci) {
+            uint32_t rows = row_vals[ri], cols = col_vals[ci];
+            int use_w;
+            for (use_w = 0; use_w <= 1; ++use_w) {
+                uint32_t idx;
+                float scale = (ci == 8) ? 1000.0f : ((ci == 9) ? 1e-4f : 1.0f);
+                for (idx = 0; idx < rows * cols; ++idx) {
+                    x[idx] = (ci == 0) ? 0.0f : xs_rand_unit() * scale;
+                    yip[idx] = x[idx];
+                }
+                for (idx = 0; idx < cols; ++idx) w[idx] = 0.5f + xs_rand_unit();
+
+                if (eosi_scalar_rmsnorm(x, use_w ? w : NULL, 1e-5f, ys, rows, cols) != EOS_OK ||
+                    eosi_neon_rmsnorm(x, use_w ? w : NULL, 1e-5f, yn, rows, cols) != EOS_OK ||
+                    eosi_neon_rmsnorm(yip, use_w ? w : NULL, 1e-5f, yip, rows, cols) != EOS_OK) {
+                    all_ok = inplace_ok = 0;
+                    continue;
+                }
+                for (idx = 0; idx < rows * cols; ++idx) {
+                    if (!approx_rel_eq(yn[idx], ys[idx], 1e-5f, 1e-5f)) all_ok = 0;
+                    if (!approx_eq(yip[idx], yn[idx], 1e-6f)) inplace_ok = 0;
+                }
+            }
+        }
+    }
+    CHECK(all_ok,     "neon rmsnorm matches scalar across rows/cols/weights/scales");
+    CHECK(inplace_ok, "neon rmsnorm supports in-place y == x");
+}
+
+static void test_neon_softmax_parity(void) {
+    static const uint32_t row_vals[] = { 0, 1, 4 };
+    static const uint32_t col_vals[] = { 1, 3, 4, 5, 7, 8, 15, 16, 17, 63, 128 };
+    float xs[4 * 128], xn[4 * 128];
+    int32_t masks[4];
+    unsigned ri, ci;
+    int unmasked_ok = 1, masked_ok = 1, extreme_ok = 1;
+
+    CHECK(eosi_neon_softmax(NULL, 1, 4, NULL) == EOS_E_INVALID_ARG,
+          "neon softmax rejects NULL x");
+    CHECK(eosi_neon_softmax(xn, 1, 0, NULL) == EOS_E_INVALID_ARG,
+          "neon softmax rejects cols == 0");
+
+    g_xs_state = 0xAE0A50F7u;
+    for (ri = 0; ri < sizeof(row_vals)/sizeof(row_vals[0]); ++ri) {
+        for (ci = 0; ci < sizeof(col_vals)/sizeof(col_vals[0]); ++ci) {
+            uint32_t rows = row_vals[ri], cols = col_vals[ci];
+            uint32_t idx;
+            for (idx = 0; idx < rows * cols; ++idx) {
+                xs[idx] = xn[idx] = xs_rand_unit() * 10.0f;
+            }
+            if (eosi_scalar_softmax(xs, rows, cols, NULL) != EOS_OK ||
+                eosi_neon_softmax(xn, rows, cols, NULL) != EOS_OK) {
+                unmasked_ok = 0;
+            } else {
+                for (idx = 0; idx < rows * cols; ++idx) {
+                    if (!approx_eq(xn[idx], xs[idx], 1e-5f)) unmasked_ok = 0;
+                }
+            }
+
+            /* Masked variant covering <= 0, partial, exact, and > cols. */
+            masks[0] = -1;
+            masks[1] = 0;
+            masks[2] = (int32_t)(cols / 2u + 1u);
+            masks[3] = (int32_t)(cols + 5u);
+            for (idx = 0; idx < rows * cols; ++idx) {
+                xs[idx] = xn[idx] = xs_rand_unit() * 8.0f;
+            }
+            if (eosi_scalar_softmax(xs, rows, cols, masks) != EOS_OK ||
+                eosi_neon_softmax(xn, rows, cols, masks) != EOS_OK) {
+                masked_ok = 0;
+            } else {
+                for (idx = 0; idx < rows * cols; ++idx) {
+                    if (!approx_eq(xn[idx], xs[idx], 1e-5f)) masked_ok = 0;
+                }
+            }
+        }
+    }
+    CHECK(unmasked_ok, "neon softmax matches scalar (unmasked) across edge shapes");
+    CHECK(masked_ok,   "neon softmax matches scalar (masked, including <=0 and >cols)");
+
+    /* Extreme values: +/-1000, all-equal, and deep underflow (-200 gap). */
+    {
+        static const float ext[17] = {
+            -1000.0f, -200.0f, -89.0f, -88.0f, -10.0f, -1.0f, 0.0f, 1.0f,
+            1000.0f, 999.0f, 998.0f, 900.0f, 800.0f, 0.0f, -500.0f, 999.5f, 999.9f
+        };
+        uint32_t idx;
+        memcpy(xs, ext, sizeof(ext));
+        memcpy(xn, ext, sizeof(ext));
+        CHECK_OK(eosi_scalar_softmax(xs, 1, 17, NULL), "scalar softmax extreme OK");
+        CHECK_OK(eosi_neon_softmax(xn, 1, 17, NULL),   "neon softmax extreme OK");
+        for (idx = 0; idx < 17; ++idx) {
+            if (!isfinite(xn[idx]) || !approx_eq(xn[idx], xs[idx], 1e-5f)) extreme_ok = 0;
+        }
+        CHECK(extreme_ok, "neon softmax matches scalar on extreme +/-1000 inputs");
+    }
+}
+
+static void test_neon_rope_parity(void) {
+    static const uint32_t head_counts[] = { 0, 1, 2, 4, 8 };
+    static const uint32_t head_dims[]   = { 2, 4, 6, 8, 10, 14, 16, 64, 128, 130, 260 };
+    static const uint32_t positions[]   = { 0, 1, 37, 2048 };
+    float xs[8 * 260], xn[8 * 260];
+    unsigned hi, di, pi;
+    int all_ok = 1;
+
+    CHECK(eosi_neon_rope(NULL, 1, 4, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "neon rope rejects NULL x");
+    CHECK(eosi_neon_rope(xn, 1, 0, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "neon rope rejects head_dim == 0");
+    CHECK(eosi_neon_rope(xn, 1, 3, 0, 10000.0f) == EOS_E_INVALID_ARG,
+          "neon rope rejects odd head_dim");
+
+    g_xs_state = 0xAE0A809Eu;
+    for (hi = 0; hi < sizeof(head_counts)/sizeof(head_counts[0]); ++hi) {
+        for (di = 0; di < sizeof(head_dims)/sizeof(head_dims[0]); ++di) {
+            for (pi = 0; pi < sizeof(positions)/sizeof(positions[0]); ++pi) {
+                uint32_t nh  = head_counts[hi];
+                uint32_t hd  = head_dims[di];
+                uint32_t pos = positions[pi];
+                float base   = (pi & 1u) ? 500000.0f : 10000.0f;
+                uint32_t idx;
+                for (idx = 0; idx < nh * hd; ++idx) {
+                    xs[idx] = xn[idx] = xs_rand_unit() * 5.0f;
+                }
+                if (eosi_scalar_rope(xs, nh, hd, pos, base) != EOS_OK ||
+                    eosi_neon_rope(xn, nh, hd, pos, base) != EOS_OK) {
+                    all_ok = 0;
+                    continue;
+                }
+                {
+                    /* Scalar uses float32 powf (1 ULP ~ 6e-8), whose phase delta vs
+                     * double recurrence scales linearly with pos * |x|. */
+                    float tol = 2e-5f + 5e-7f * (float)pos * 5.0f;
+                    for (idx = 0; idx < nh * hd; ++idx) {
+                        if (!approx_eq(xn[idx], xs[idx], tol)) all_ok = 0;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(all_ok, "neon rope matches scalar across multi-chunk head_dim/heads/pos/base");
+}
+
+static void test_neon_silu_gelu_parity(void) {
+    static const size_t lengths[] = { 0, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 137 };
+    static const float extremes[17] = {
+        -1000.0f, -100.0f, -89.0f, -88.0f, -20.0f, -3.5f, -1.0f, -1e-6f,
+        0.0f, 1e-6f, 1.0f, 3.5f, 20.0f, 88.0f, 89.0f, 100.0f, 1000.0f
+    };
+    float x[137], ys[137], yn[137], yip[137];
+    unsigned li;
+    int silu_ok = 1, gelu_ok = 1, inplace_ok = 1, ext_ok = 1;
+
+    CHECK(eosi_neon_silu(NULL, yn, 4) == EOS_E_INVALID_ARG, "neon silu rejects NULL x");
+    CHECK(eosi_neon_silu(x, NULL, 4)  == EOS_E_INVALID_ARG, "neon silu rejects NULL y");
+    CHECK(eosi_neon_gelu(NULL, yn, 4) == EOS_E_INVALID_ARG, "neon gelu rejects NULL x");
+    CHECK(eosi_neon_gelu(x, NULL, 4)  == EOS_E_INVALID_ARG, "neon gelu rejects NULL y");
+
+    g_xs_state = 0xAE0A5110u;
+    for (li = 0; li < sizeof(lengths)/sizeof(lengths[0]); ++li) {
+        size_t n = lengths[li], i;
+        for (i = 0; i < n; ++i) {
+            x[i] = xs_rand_unit() * 12.0f;
+            yip[i] = x[i];
+        }
+        if (eosi_scalar_silu(x, ys, n) != EOS_OK ||
+            eosi_neon_silu(x, yn, n) != EOS_OK ||
+            eosi_neon_silu(yip, yip, n) != EOS_OK) {
+            silu_ok = inplace_ok = 0;
+        } else {
+            for (i = 0; i < n; ++i) {
+                if (!approx_rel_eq(yn[i], ys[i], 1e-5f, 1e-5f)) silu_ok = 0;
+                if (!approx_eq(yip[i], yn[i], 1e-6f)) inplace_ok = 0;
+            }
+        }
+
+        for (i = 0; i < n; ++i) yip[i] = x[i];
+        if (eosi_scalar_gelu(x, ys, n) != EOS_OK ||
+            eosi_neon_gelu(x, yn, n) != EOS_OK ||
+            eosi_neon_gelu(yip, yip, n) != EOS_OK) {
+            gelu_ok = inplace_ok = 0;
+        } else {
+            for (i = 0; i < n; ++i) {
+                if (!approx_rel_eq(yn[i], ys[i], 1e-5f, 1e-5f)) gelu_ok = 0;
+                if (!approx_eq(yip[i], yn[i], 1e-6f)) inplace_ok = 0;
+            }
+        }
+    }
+    CHECK(silu_ok,    "neon silu matches scalar across odd/unaligned lengths");
+    CHECK(gelu_ok,    "neon gelu matches scalar across odd/unaligned lengths");
+    CHECK(inplace_ok, "neon silu and gelu support in-place y == x");
+
+    /* Extreme values [-1000, +1000]. */
+    {
+        size_t i;
+        CHECK_OK(eosi_scalar_silu(extremes, ys, 17), "scalar silu extreme OK");
+        CHECK_OK(eosi_neon_silu(extremes, yn, 17),   "neon silu extreme OK");
+        for (i = 0; i < 17; ++i) {
+            if (!isfinite(yn[i]) || !approx_rel_eq(yn[i], ys[i], 1e-5f, 1e-5f)) ext_ok = 0;
+        }
+        CHECK_OK(eosi_scalar_gelu(extremes, ys, 17), "scalar gelu extreme OK");
+        CHECK_OK(eosi_neon_gelu(extremes, yn, 17),   "neon gelu extreme OK");
+        for (i = 0; i < 17; ++i) {
+            if (!isfinite(yn[i]) || !approx_rel_eq(yn[i], ys[i], 1e-5f, 1e-5f)) ext_ok = 0;
+        }
+        CHECK(ext_ok, "neon silu and gelu match scalar on extreme [-1000, +1000] inputs");
     }
 }
 #endif
@@ -1953,12 +2731,22 @@ int main(void) {
     test_backend_available();
     test_gguf_synthetic_roundtrip();
     test_jsonl_protocol_shape();
+    test_scalar_rope_multihead();
 #if EOSLLM_HAVE_KERNEL_AVX2
     test_avx2_q4_k_parity();
     test_avx2_q4_k_int8_parity();
 #endif
 #if EOSLLM_HAVE_KERNEL_NEON
+    test_neon_vtable_complete();
+    test_neon_matmul_f32_parity();
     test_neon_q4_k_parity();
+    test_neon_q4_k_int8_and_tiled_parity();
+    test_neon_q8_0_parity();
+    test_neon_q1_58_parity();
+    test_neon_rmsnorm_parity();
+    test_neon_softmax_parity();
+    test_neon_rope_parity();
+    test_neon_silu_gelu_parity();
 #endif
     fprintf(stdout, "\n%d/%d checks passed\n", g_total - g_failed, g_total);
     return g_failed == 0 ? 0 : 1;
