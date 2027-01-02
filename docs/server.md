@@ -125,8 +125,8 @@ surface for the MCP Registry and the org's Agent fabric discovery:
 name (`io.github.embeddedos-org/eosllm`), the local SSE endpoint the
 daemon binds by default, and the package version. Its `version`
 field must always equal `EOSLLM_VERSION_MAJOR.MINOR.PATCH` from
-`include/eosllm/eosllm.h`; the `server.json validation` workflow
-runs the org's reusable validator
+`include/eosllm/eosllm.h`; the `server-json` job in CI
+(`.github/workflows/ci.yml`) runs the org's reusable validator
 (`embeddedos-org/.github` `reusable-server-json.yml`) on every change
 to either file and fails on drift — stale registry metadata is the
 failure mode this exists to prevent.

@@ -1,36 +1,64 @@
 name: release
 
-# Triggers on a v* tag push (e.g. `git tag v0.2.0 && git push origin v0.2.0`).
+# Tag- and release-triggered jobs for this repository: the engine release
+# (v* tags), the release-branch sync, and the browser and VS Code extension
+# releases (browser-v* / vscode-v* tags).
+# governance/workflows.json in embeddedos-org/.github limits this repository
+# to a fixed set of workflow files; add a job to an existing file instead of
+# adding a file.
+#
+# Engine release (was this file's only content): triggers on a v* tag push
+# (e.g. `git tag v0.2.0 && git push origin v0.2.0`).
 # Builds signed binaries for 4 platforms (linux x86_64 + aarch64,
 # macOS universal arm64+x86_64, windows x86_64), packages a source
 # tarball, computes SHA256SUMS, optionally minisigns, then publishes a
 # single GitHub Release with everything attached.
 #
 # Inert until a tag is pushed. Manual `workflow_dispatch` is also
-# allowed for dry-run testing without tagging — in that mode the build
-# jobs run but the publish-release job's actual gh-release step is
-# skipped (gated on startsWith(github.ref, 'refs/tags/v')).
+# allowed for dry-run testing without tagging (input only=engine) — in that
+# mode the build jobs run but the publish-release job's actual gh-release
+# step is skipped (gated on startsWith(github.ref, 'refs/tags/v')).
 #
 # Per-platform signing/notarization steps are individually gated on
 # their respective secrets being present, so the workflow gracefully
 # degrades to "unsigned binaries shipped" when secrets are absent.
 # Each binary's signing status is reflected in the release notes.
+#
+# The jobs come from four workflows that had different token permissions,
+# so each job carries its own `permissions:` block.
 
 on:
   push:
     tags:
-      # Match only engine version tags like v0.2.0, v1.0.0-rc1.
-      # Extension tags (vscode-v*, browser-v*) have their own
-      # workflows and must not trigger the engine pipeline.
+      # Engine version tags like v0.2.0, v1.0.0-rc1. Extension tags
+      # (vscode-v*, browser-v*) have their own jobs below and must not
+      # trigger the engine pipeline; resolve-version checks the tag.
       - 'v[0-9]*'
-  workflow_dispatch: {}
+      # Release-branch sync (was sync-release-branch.yml).
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+      # Extension releases (were release-browser-extension.yml and
+      # release-vscode-extension.yml).
+      - 'browser-v*'
+      - 'vscode-v*'
+  # Each of the three release workflows could be run by hand on its own;
+  # `only` picks which one. There is no "all": a manual browser or VS Code
+  # extension run publishes to the stores when their secrets are set.
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Which release to run by hand (engine is a dry run; extensions publish when store secrets are set)
+        type: choice
+        options: [engine, browser-extension, vscode-extension]
+        default: engine
 
-permissions:
-  contents: write
-  id-token: write          # cosign keyless signing
-
+# One group per tag, as before: each tag starts exactly one of the old
+# workflows, which all used `${{ github.workflow }}-${{ github.ref }}`.
+# Manual runs of the three old workflows were separate groups; `only` keeps
+# them apart. Kept at workflow level: the same group on each of the parallel
+# build jobs would cancel all but one pending job.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.only != 'engine' && format('-{0}', inputs.only) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -39,6 +67,15 @@ jobs:
   # ------------------------------------------------------------------
   resolve-version:
     name: resolve version
+    # Ran on v[0-9]* tags (every pushed tag that starts with 'v' and
+    # is not a vscode-v* tag) and by hand. Every other engine job
+    # needs this one, so it skips with it.
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vscode-v'))
+      || (github.event_name == 'workflow_dispatch' && inputs.only == 'engine')
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -62,6 +99,9 @@ jobs:
   # ------------------------------------------------------------------
   build-linux-x86_64:
     name: build linux x86_64
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: ubuntu-latest
     steps:
@@ -105,6 +145,9 @@ jobs:
   # ------------------------------------------------------------------
   build-linux-aarch64:
     name: build linux aarch64
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: ubuntu-latest
     steps:
@@ -153,6 +196,9 @@ jobs:
   # ------------------------------------------------------------------
   build-macos-universal:
     name: build macos universal
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: macos-14
     steps:
@@ -195,6 +241,9 @@ jobs:
   # ------------------------------------------------------------------
   build-windows-x86_64:
     name: build windows x86_64
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: windows-latest
     defaults:
@@ -260,6 +309,9 @@ jobs:
 
   build-windows-arm64:
     name: build windows arm64
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: windows-latest
     steps:
@@ -284,6 +336,9 @@ jobs:
 
   build-linux-arm32:
     name: build linux arm32 (armhf)
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: ubuntu-latest
     steps:
@@ -323,6 +378,9 @@ jobs:
   # ------------------------------------------------------------------
   build-source-tarball:
     name: build source tarball
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs: resolve-version
     runs-on: ubuntu-latest
     steps:
@@ -356,6 +414,9 @@ jobs:
   # ------------------------------------------------------------------
   publish-release:
     name: publish release
+    permissions:
+      contents: write
+      id-token: write          # cosign keyless signing
     needs:
       - resolve-version
       - build-linux-x86_64
@@ -465,3 +526,287 @@ jobs:
             dist/*
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # sync-release-branch.yml ran only for tags matching
+  # v[0-9]+.[0-9]+.[0-9]+ or v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+. Those
+  # patterns cannot be written as an `if:` expression, so this job matches
+  # the tag name against the same patterns.
+  release-tag:
+    name: Match release-branch tag patterns
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vscode-v')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sync: ${{ steps.match.outputs.sync }}
+    steps:
+      - id: match
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "sync=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "sync=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  # Was sync-release-branch.yml. When a vMAJOR.MINOR.PATCH (or rc) tag is
+  # pushed to master, force-push that exact commit to the `release` branch so
+  # `release` is always a rolling pointer to the latest released tag. This is
+  # the org-uniform release model:
+  #
+  #   master   = line of development, every PR lands here.
+  #   release  = exact commit of the latest released vX.Y.Z tag, updated only
+  #              by this job. Never push to release manually.
+  #   tags     = immutable named snapshots created on master.
+  #
+  # The reference is the sync-release-branch job in
+  # embeddedos-org/.github/.github/workflows/release.yml.
+  # Drift from that template should be considered a bug.
+  sync-release-branch:
+    name: Force-push tag commit to release branch
+    needs: release-tag
+    if: needs.release-tag.outputs.sync == 'true'
+    permissions:
+      contents: write
+    concurrency:
+      group: sync-release-branch
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: ${{ github.ref }}
+
+      - name: Compute target SHA
+        id: target
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Force-pushing $sha (from tag ${GITHUB_REF#refs/tags/}) to refs/heads/release"
+
+      - name: Force-push to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Try to update; if release doesn't exist, create it.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/refs/heads/release" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/release" \
+              -f sha="${{ steps.target.outputs.sha }}" -F force=true >/dev/null
+            echo "release fast-forwarded / force-updated"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref=refs/heads/release -f sha="${{ steps.target.outputs.sha }}" >/dev/null
+            echo "release created"
+          fi
+
+      - name: Summary
+        run: |
+          {
+            echo "## release branch updated"
+            echo ""
+            echo "- tag:   \`${GITHUB_REF#refs/tags/}\`"
+            echo "- sha:   \`${{ steps.target.outputs.sha }}\`"
+            echo "- repo:  \`${GITHUB_REPOSITORY}\`"
+            echo ""
+            echo "release branch now points at the same commit as the tag."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Was release-browser-extension.yml (workflow "release-browser-extension").
+  #
+  # Triggered on a `browser-vX.Y.Z` tag (e.g. `git tag browser-v0.1.0`).
+  # Builds Chrome zip + Firefox xpi, conditionally publishes to Chrome
+  # Web Store and Mozilla AMO. Each store push is gated on its
+  # respective secret being present; the artifacts are always uploaded
+  # to the GitHub Release for sideloading.
+  build-and-publish:
+    name: build + publish
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/browser-v'))
+      || (github.event_name == 'workflow_dispatch' && inputs.only == 'browser-extension')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build (vite)
+        run: npm run build
+      - name: Resolve version
+        id: v
+        run: |
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == browser-v* ]]; then
+            ver="${GITHUB_REF_NAME#browser-v}"
+          else
+            ver="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      # ----------------------------------------------------------
+      # Package zip (Chrome / Edge / Brave) + xpi (Firefox)
+      # ----------------------------------------------------------
+      - name: Package Chrome zip
+        run: |
+          v="${{ steps.v.outputs.version }}"
+          ( cd dist && zip -r "../eosllm-chrome-${v}.zip" . )
+      - name: Package Firefox xpi (web-ext build)
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          npx web-ext build --source-dir=dist --artifacts-dir=. \
+            --filename="eosllm-firefox-${VERSION}.xpi" --overwrite-dest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eosllm-browser-artifacts
+          path: |
+            browser-extension/eosllm-chrome-*.zip
+            browser-extension/eosllm-firefox-*.xpi
+
+      # ----------------------------------------------------------
+      # Chrome Web Store publish (skipped if any CHROME_* secret missing)
+      # ----------------------------------------------------------
+      - name: Publish to Chrome Web Store
+        if: ${{ env.CHROME_CLIENT_ID != '' && env.CHROME_REFRESH_TOKEN != '' }}
+        env:
+          CHROME_CLIENT_ID:     ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          CHROME_EXTENSION_ID:  ${{ secrets.CHROME_EXTENSION_ID }}
+        run: |
+          npx -y chrome-webstore-upload-cli@2 upload \
+            --source "eosllm-chrome-${{ steps.v.outputs.version }}.zip" \
+            --extension-id "$CHROME_EXTENSION_ID" \
+            --client-id    "$CHROME_CLIENT_ID" \
+            --client-secret "$CHROME_CLIENT_SECRET" \
+            --refresh-token "$CHROME_REFRESH_TOKEN" \
+            --auto-publish
+
+      # ----------------------------------------------------------
+      # Firefox AMO publish (skipped if FIREFOX_JWT_* missing)
+      # ----------------------------------------------------------
+      - name: Publish to Mozilla AMO (signed listed)
+        if: ${{ env.FIREFOX_JWT_ISSUER != '' && env.FIREFOX_JWT_SECRET != '' }}
+        env:
+          FIREFOX_JWT_ISSUER: ${{ secrets.FIREFOX_JWT_ISSUER }}
+          FIREFOX_JWT_SECRET: ${{ secrets.FIREFOX_JWT_SECRET }}
+        run: |
+          npx web-ext sign --source-dir=dist --artifacts-dir=. --channel=listed \
+            --api-key   "$FIREFOX_JWT_ISSUER" \
+            --api-secret "$FIREFOX_JWT_SECRET"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/browser-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: eosllm-browser ${{ steps.v.outputs.version }}
+          body: |
+            Browser extension release. Available on the
+            [Chrome Web Store](https://chromewebstore.google.com/detail/eosllm/PLACEHOLDER)
+            and [Mozilla Add-ons](https://addons.mozilla.org/firefox/addon/eosllm/),
+            or sideload one of the attached packages:
+
+            - Chrome / Edge / Brave: `eosllm-chrome-${{ steps.v.outputs.version }}.zip`
+            - Firefox:               `eosllm-firefox-${{ steps.v.outputs.version }}.xpi`
+
+            Requires `eosllm-server` to be running locally (see [docs/server.md](https://github.com/embeddedos-org/eosllm/blob/main/docs/server.md)).
+          files: |
+            browser-extension/eosllm-chrome-${{ steps.v.outputs.version }}.zip
+            browser-extension/eosllm-firefox-${{ steps.v.outputs.version }}.xpi
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}
+
+  # Was release-vscode-extension.yml (workflow "release-vscode-extension";
+  # job id was build-and-publish).
+  #
+  # Triggered on a `vscode-vX.Y.Z` tag (e.g. `git tag vscode-v0.1.0`).
+  # Builds the extension, packages a .vsix, and conditionally publishes
+  # to the VS Code Marketplace and Open VSX. Each publish step is gated
+  # on its respective secret being present, so a fresh repo without
+  # tokens still produces a downloadable .vsix on the GitHub Release page.
+  vscode-build-and-publish:
+    name: build .vsix + publish
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/vscode-v'))
+      || (github.event_name == 'workflow_dispatch' && inputs.only == 'vscode-extension')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install (skip postinstall — we don't need the engine binary at package time)
+        run: npm install --ignore-scripts
+      - name: Compile TypeScript
+        run: npm run compile
+      - name: Resolve version
+        id: v
+        run: |
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == vscode-v* ]]; then
+            ver="${GITHUB_REF_NAME#vscode-v}"
+          else
+            ver="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Package .vsix
+        run: npx @vscode/vsce package --no-dependencies -o "eosllm-vscode-${{ steps.v.outputs.version }}.vsix"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eosllm-vscode-vsix
+          path: vscode-extension/*.vsix
+
+      # ----------------------------------------------------------
+      # Publish to VS Code Marketplace (skipped if VSCE_PAT missing)
+      # ----------------------------------------------------------
+      - name: Publish to VS Code Marketplace
+        if: ${{ env.VSCE_PAT != '' }}
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx @vscode/vsce publish --no-dependencies -p "$VSCE_PAT"
+
+      # ----------------------------------------------------------
+      # Publish to Open VSX (skipped if OVSX_PAT missing)
+      # ----------------------------------------------------------
+      - name: Publish to Open VSX
+        if: ${{ env.OVSX_PAT != '' }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx ovsx publish "eosllm-vscode-${{ steps.v.outputs.version }}.vsix" -p "$OVSX_PAT"
+
+      # ----------------------------------------------------------
+      # Always attach .vsix to the GitHub Release for sideloading.
+      # ----------------------------------------------------------
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/vscode-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: eosllm-vscode ${{ steps.v.outputs.version }}
+          body: |
+            VS Code extension release.
+            Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=eosllm.eosllm-vscode)
+            or [Open VSX](https://open-vsx.org/extension/eosllm/eosllm-vscode), or sideload the attached `.vsix`:
+
+            ```
+            code --install-extension eosllm-vscode-${{ steps.v.outputs.version }}.vsix
+            ```
+          files: |
+            vscode-extension/eosllm-vscode-${{ steps.v.outputs.version }}.vsix
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}
